@@ -5,16 +5,19 @@ permissions:
 
 on:
     push:
+        branches:
+            - main
         tags:
             - 'v*'
+    workflow_dispatch:
 
 concurrency:
-    group: release-${{ github.ref_name }}
+    group: release
     cancel-in-progress: false
 
 jobs:
     release:
-        name: Draft Release
+        name: Publish Release
         runs-on: ubuntu-latest
 
         steps:
@@ -23,28 +26,71 @@ jobs:
               with:
                   fetch-depth: 0
 
-            - name: Check manifest version
+            - name: Resolve release target
+              id: version
               env:
-                  GITHUB_REF_NAME: ${{ github.ref_name }}
-              run: ./scripts/check-version.sh
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  MANIFEST_VERSION=$(jq -r '.version' manifest.json)
+                  TAG="v${MANIFEST_VERSION}"
+                  echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+                  if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+                      GITHUB_REF_NAME="${GITHUB_REF_NAME}" ./scripts/check-version.sh
+                      if gh release view "${TAG}" >/dev/null 2>&1; then
+                          echo "Release ${TAG} already exists; skipping."
+                          echo "should_release=false" >> "$GITHUB_OUTPUT"
+                          exit 0
+                      fi
+                      echo "should_release=true" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+
+                  if gh release view "${TAG}" >/dev/null 2>&1; then
+                      echo "Release ${TAG} already exists; bump manifest.json version to publish a new release."
+                      echo "should_release=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+
+                  if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+                      git config user.name "github-actions[bot]"
+                      git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                      git tag -a "${TAG}" -m "Release ${TAG}"
+                      git push origin "refs/tags/${TAG}"
+                  fi
+
+                  echo "should_release=true" >> "$GITHUB_OUTPUT"
 
             - name: Setup Node.js
+              if: steps.version.outputs.should_release == 'true'
               uses: actions/setup-node@v5
               with:
                   node-version: lts/*
 
             - name: Generate release notes
+              if: steps.version.outputs.should_release == 'true'
               env:
                   GITHUB_REPOSITORY: ${{ github.repository }}
-                  GITHUB_REF_NAME: ${{ github.ref_name }}
+                  GITHUB_REF_NAME: ${{ steps.version.outputs.tag }}
               run: node scripts/generate-release-note.js
 
-            - name: Create draft release
+            - name: Package extension archive
+              if: steps.version.outputs.should_release == 'true'
+              env:
+                  TAG: ${{ steps.version.outputs.tag }}
+              run: |
+                  zip -r "Instagram-Downloader-${TAG}.zip" \
+                      manifest.json icons lib src LICENSE README.md
+
+            - name: Publish release
+              if: steps.version.outputs.should_release == 'true'
               uses: softprops/action-gh-release@v2
               with:
-                  tag_name: ${{ github.ref_name }}
-                  name: ${{ github.event.repository.name }} ${{ github.ref_name }}
+                  tag_name: ${{ steps.version.outputs.tag }}
+                  name: ${{ github.event.repository.name }} ${{ steps.version.outputs.tag }}
                   body_path: release-notes.md
-                  draft: true
+                  files: Instagram-Downloader-${{ steps.version.outputs.tag }}.zip
+                  draft: false
                   prerelease: false
                   generate_release_notes: false

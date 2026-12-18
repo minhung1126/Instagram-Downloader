@@ -1,0 +1,267 @@
+/* Profile header "Download all" button */
+.igd-profile-download-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: 0 0 auto;
+    height: 32px;
+    margin: 0;
+    padding: 0 14px;
+    color: rgb(var(--ig-primary-text, 0 0 0));
+    background: rgb(var(--ig-secondary-background, 239 239 239));
+    border: 0;
+    border-radius: 8px;
+    font-family: var(--font-family-system);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 18px;
+    white-space: nowrap;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition:
+        background-color 120ms ease,
+        opacity 120ms ease;
+}
+
+.igd-profile-download-button:hover:not(:disabled) {
+    filter: brightness(0.94);
+}
+
+.igd-profile-download-button:active:not(:disabled) {
+    opacity: 0.7;
+}
+
+.igd-profile-download-button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.igd-profile-download-button:focus-visible {
+    outline: 2px solid rgb(var(--ig-colors-button-primary-background, 0 149 246));
+    outline-offset: 2px;
+}
+
+.igd-profile-download-button > svg {
+    display: block;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+}
+
+.igd-profile-download-button.igd-profile-download-active {
+    color: #fff;
+    background: rgb(var(--ig-colors-button-primary-background, 0 149 246));
+}
+
+/* Floating bulk download progress card */
+.igd-profile-progress-card {
+    position: fixed;
+    bottom: 20px;
+    inset-inline-end: 20px;
+    z-index: 2147483645;
+    width: min(340px, calc(100vw - 24px));
+    padding: 14px 16px;
+    direction: ltr;
+    text-align: left;
+    color: rgb(var(--ig-primary-text, 0 0 0));
+    background: rgb(var(--ig-primary-background, 255 255 255));
+    border: 1px solid rgb(var(--ig-separator, 219 219 219));
+    border-radius: 14px;
+    box-shadow: 0 12px 36px rgb(0 0 0 / 28%);
+    font-family: var(--font-family-system);
+    box-sizing: border-box;
+}
+
+.igd-profile-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.igd-profile-card-identity {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.igd-profile-card-username {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 18px;
+}
+
+.igd-profile-card-badge {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.igd-profile-card-badge.is-active {
+    color: rgb(var(--ig-colors-button-primary-background, 0 149 246));
+    background: rgba(var(--ig-colors-button-primary-background, 0 149 246), 0.14);
+}
+
+.igd-profile-card-badge.is-done {
+    color: #16a34a;
+    background: rgb(22 163 74 / 14%);
+}
+
+.igd-profile-card-badge.is-warn {
+    color: #d97706;
+    background: rgb(217 119 6 / 14%);
+}
+
+.igd-profile-card-badge.is-error {
+    color: #dc2626;
+    background: rgb(220 38 38 / 14%);
+}
+
+.igd-profile-card-badge.is-muted {
+    color: rgb(var(--ig-secondary-text, 115 115 115));
+    background: rgb(var(--ig-secondary-background, 239 239 239));
+}
+
+.igd-profile-card-close {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 26px;
+    height: 26px;
+    padding: 0 0 2px;
+    color: rgb(var(--ig-primary-text, 0 0 0));
+    background: rgb(var(--ig-secondary-background, 239 239 239));
+    border: 0;
+    border-radius: 50%;
+    cursor: pointer;
+    font-size: 18px;
+    line-height: 1;
+}
+
+.igd-profile-card-close:hover {
+    filter: brightness(0.92);
+}
+
+.igd-profile-card-bar-track {
+    position: relative;
+    overflow: hidden;
+    width: 100%;
+    height: 6px;
+    margin-top: 12px;
+    background: rgb(var(--ig-secondary-background, 239 239 239));
+    border-radius: 999px;
+}
+
+.igd-profile-card-bar-fill {
+    height: 100%;
+    width: 0%;
+    background: rgb(var(--ig-colors-button-primary-background, 0 149 246));
+    border-radius: 999px;
+    transition: width 180ms ease;
+}
+
+.igd-profile-card-bar-fill.is-indeterminate {
+    position: relative;
+    animation: igd-profile-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes igd-profile-indeterminate {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(270%);
+    }
+}
+
+.igd-profile-card-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+    padding: 8px 10px;
+    background: rgb(var(--ig-secondary-background, 239 239 239));
+    border-radius: 10px;
+}
+
+.igd-profile-card-stats > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.igd-profile-card-stats span {
+    color: rgb(var(--ig-secondary-text, 115 115 115));
+    font-size: 11px;
+    line-height: 14px;
+}
+
+.igd-profile-card-stats strong {
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 16px;
+}
+
+.igd-profile-card-detail {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin: 10px 0 0;
+    color: rgb(var(--ig-secondary-text, 115 115 115));
+    font-size: 12px;
+    line-height: 16px;
+}
+
+.igd-profile-card-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.igd-profile-card-btn {
+    padding: 6px 12px;
+    color: rgb(var(--ig-primary-text, 0 0 0));
+    background: rgb(var(--ig-secondary-background, 239 239 239));
+    border: 0;
+    border-radius: 8px;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+}
+
+.igd-profile-card-btn:hover:not(:disabled) {
+    filter: brightness(0.94);
+}
+
+.igd-profile-card-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.igd-profile-card-btn.is-primary {
+    color: #fff;
+    background: rgb(var(--ig-colors-button-primary-background, 0 149 246));
+}
+
+.igd-profile-card-btn.is-danger {
+    color: #fff;
+    background: #dc2626;
+}
