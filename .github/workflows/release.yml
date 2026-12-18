@@ -72,7 +72,7 @@ jobs:
               if: steps.version.outputs.should_release == 'true'
               env:
                   GITHUB_REPOSITORY: ${{ github.repository }}
-                  GITHUB_REF_NAME: ${{ steps.version.outputs.tag }}
+                  RELEASE_TAG: ${{ steps.version.outputs.tag }}
               run: node scripts/generate-release-note.js
 
             - name: Package extension archive
