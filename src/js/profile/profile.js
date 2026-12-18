@@ -28,7 +28,7 @@ const profileDownloader = Object.freeze(
         const PROFILE_SUBTABS = new Set(['reels', 'tagged']);
         const WINDOWS_RESERVED_NAMES_REGEX = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
         const RATE_LIMIT_DELAYS_SEC = [30, 60, 120];
-        const FEED_PAGE_SIZE = 33;
+        const GRAPHQL_PAGE_SIZE = 12;
 
         const listeners = new Set();
         let activeRun = null;
@@ -158,10 +158,116 @@ const profileDownloader = Object.freeze(
             if (run.controller.signal.aborted) throw createAbortError();
         }
 
+        function getFbLsd() {
+            const inputToken = document.querySelector('input[name="lsd"]')?.value;
+            if (inputToken) return inputToken;
+            for (const script of document.scripts) {
+                const text = script.textContent || '';
+                const match = text.match(/"LSD",\[\],\{"token":"([^"]+)"/) || text.match(/"lsd":\s*"([^"]+)"/);
+                if (match) return match[1];
+            }
+            return null;
+        }
+
+        function extractTimelineConnectionFromPayloads(payloads) {
+            const visited = new Set();
+            const stack = [...payloads];
+            const items = [];
+            const seenIds = new Set();
+            let foundConnection = false;
+            let moreAvailable = false;
+            let nextMaxId = '';
+
+            while (stack.length && visited.size < 10000) {
+                const current = stack.pop();
+                if (!current || typeof current !== 'object' || visited.has(current)) continue;
+                visited.add(current);
+
+                const conn = current.xdt_api__v1__feed__user_timeline_graphql_connection;
+                if (conn && typeof conn === 'object') {
+                    foundConnection = true;
+                    if (Array.isArray(conn.edges)) {
+                        for (const edge of conn.edges) {
+                            const node = edge?.node;
+                            if (!node || typeof node !== 'object') continue;
+                            const key = String(node.pk ?? node.id ?? node.code ?? '');
+                            if (key && seenIds.has(key)) continue;
+                            if (key) seenIds.add(key);
+                            items.push(node);
+                        }
+                    }
+                    if (conn.page_info && typeof conn.page_info === 'object') {
+                        moreAvailable = Boolean(conn.page_info.has_next_page);
+                        if (conn.page_info.end_cursor) nextMaxId = String(conn.page_info.end_cursor);
+                    }
+                }
+
+                if (Array.isArray(current)) {
+                    for (let i = current.length - 1; i >= 0; i--) {
+                        if (current[i] && typeof current[i] === 'object') stack.push(current[i]);
+                    }
+                } else {
+                    for (const value of Object.values(current)) {
+                        if (value && typeof value === 'object') stack.push(value);
+                    }
+                }
+            }
+
+            return foundConnection ? { items, moreAvailable, nextMaxId } : null;
+        }
+
+        function parseInstagramGraphqlResponse(text) {
+            const cleaned = String(text || '')
+                .trim()
+                .replace(/^for\s*\(\s*;\s*;\s*\)\s*;?/, '');
+            if (!cleaned) throw new Error('Empty GraphQL response from Instagram');
+            if (cleaned.startsWith('<')) throw new Error('Unexpected HTML response from Instagram');
+
+            const payloads = [];
+            try {
+                const single = JSON.parse(cleaned);
+                if (single && typeof single === 'object') payloads.push(single);
+            } catch {
+                for (const line of cleaned.split('\n')) {
+                    const trimmed = line.trim();
+                    if (!trimmed) continue;
+                    try {
+                        const parsed = JSON.parse(trimmed);
+                        if (parsed && typeof parsed === 'object') payloads.push(parsed);
+                    } catch {}
+                }
+            }
+
+            if (!payloads.length) {
+                throw new Error('Invalid GraphQL JSON from Instagram');
+            }
+
+            const connection = extractTimelineConnectionFromPayloads(payloads);
+            if (connection) return connection;
+
+            let errorMessage = '';
+            for (const payload of payloads) {
+                const candidate =
+                    payload?.errors?.[0]?.message || payload?.message || payload?.errorSummary || payload?.error;
+                if (typeof candidate === 'string' && candidate) {
+                    errorMessage = candidate;
+                    break;
+                }
+            }
+            throw new Error(errorMessage || 'Missing profile timeline in GraphQL response');
+        }
+
         function getProfileInfoFromDom(username) {
             return new Promise((resolve) => {
                 const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-                const timer = setTimeout(() => finish({ userId: '', mediaCount: null }), 600);
+                const empty = {
+                    userId: '',
+                    mediaCount: null,
+                    graphqlTemplates: [],
+                    initialConnection: null,
+                    relayPvFlags: {},
+                };
+                const timer = setTimeout(() => finish(empty), 600);
 
                 function finish(result) {
                     clearTimeout(timer);
@@ -175,9 +281,19 @@ const profileDownloader = Object.freeze(
                     const userId = String(detail.userId ?? '');
                     const mediaCount =
                         Number.isInteger(detail.mediaCount) && detail.mediaCount >= 0 ? detail.mediaCount : null;
+                    const graphqlTemplates = Array.isArray(detail.graphqlTemplates) ? detail.graphqlTemplates : [];
+                    const initialConnection =
+                        detail.initialConnection && Array.isArray(detail.initialConnection.items)
+                            ? detail.initialConnection
+                            : null;
+                    const relayPvFlags =
+                        detail.relayPvFlags && typeof detail.relayPvFlags === 'object' ? detail.relayPvFlags : {};
                     finish({
                         userId: /^\d+$/.test(userId) ? userId : '',
                         mediaCount,
+                        graphqlTemplates,
+                        initialConnection,
+                        relayPvFlags,
                     });
                 }
 
@@ -208,42 +324,90 @@ const profileDownloader = Object.freeze(
             }
         }
 
-        async function fetchProfileFeedPage({ username, userId, maxId, mode, signal }) {
-            const path =
-                mode === 'userId'
-                    ? `/api/v1/feed/user/${encodeURIComponent(userId)}/`
-                    : `/api/v1/feed/user/${encodeURIComponent(username)}/username/`;
-            const apiURL = new URL(path, IG_BASE_URL);
-            apiURL.searchParams.set('count', String(FEED_PAGE_SIZE));
-            if (maxId) apiURL.searchParams.set('max_id', maxId);
-
-            const response = await fetchPostWithResolution(apiURL, { ...getFetchOptions(), signal });
-            if (response.status === 429) {
-                const error = new Error('Rate limited by Instagram (429)');
-                error.status = 429;
-                throw error;
+        function buildGraphqlVariables({ username, cursor, template, relayPvFlags }) {
+            const base =
+                template?.variables && typeof template.variables === 'object'
+                    ? JSON.parse(JSON.stringify(template.variables))
+                    : {};
+            for (const [key, value] of Object.entries(relayPvFlags || {})) {
+                if (!(key in base)) base[key] = value;
             }
-            if (response.status === 401 || response.status === 403) {
-                const error = new Error(`Access denied (${response.status}). Make sure you are logged in.`);
-                error.status = response.status;
-                throw error;
-            }
-            if (!response.ok || response.redirected) {
-                const error = new Error(`Failed to load profile feed (${response.status || 'redirected'})`);
-                error.status = response.status || 0;
-                throw error;
+            if (!('__relay_internal__pv__PolarisIsLoggedInrelayprovider' in base)) {
+                base.__relay_internal__pv__PolarisIsLoggedInrelayprovider = true;
             }
 
-            const json = await response.json();
-            if (!Array.isArray(json?.items)) {
-                throw new Error('Unexpected feed response from Instagram');
-            }
-
-            return {
-                items: json.items,
-                moreAvailable: Boolean(json.more_available),
-                nextMaxId: json.next_max_id ? String(json.next_max_id) : '',
+            base.username = username;
+            base.data = {
+                ...(base.data && typeof base.data === 'object' ? base.data : {}),
+                count: GRAPHQL_PAGE_SIZE,
+                include_relationship_info: true,
+                latest_besties_reel_media: true,
+                latest_reel_media: true,
             };
+
+            if (template?.isPaginationQuery || cursor) {
+                base.after = cursor || null;
+                base.before = null;
+                base.first = GRAPHQL_PAGE_SIZE;
+                base.last = null;
+            }
+
+            return base;
+        }
+
+        async function fetchProfileGraphqlPage({ username, cursor, template, relayPvFlags, signal }) {
+            const primaryEndpoint = template?.endpoint === '/api/graphql' ? '/api/graphql' : '/graphql/query';
+            const alternateEndpoint = primaryEndpoint === '/graphql/query' ? '/api/graphql' : '/graphql/query';
+            const endpoints = [primaryEndpoint, alternateEndpoint];
+            const variables = buildGraphqlVariables({ username, cursor, template, relayPvFlags });
+
+            const lsd = getFbLsd();
+            const bodyParams = new URLSearchParams({
+                fb_dtsg: getFbDtsg() || '',
+                fb_api_caller_class: 'RelayModern',
+                fb_api_req_friendly_name: template.friendlyName,
+                doc_id: template.docId,
+                variables: JSON.stringify(variables),
+                server_timestamps: 'true',
+            });
+            if (lsd) bodyParams.set('lsd', lsd);
+
+            for (let index = 0; index < endpoints.length; index++) {
+                const endpoint = endpoints[index];
+                const apiURL = new URL(endpoint, IG_BASE_URL);
+                const fetchOptions = getFetchOptions();
+                fetchOptions.method = 'POST';
+                fetchOptions.signal = signal;
+                fetchOptions.headers['content-type'] = 'application/x-www-form-urlencoded';
+                fetchOptions.headers['x-fb-friendly-name'] = template.friendlyName;
+                if (lsd) fetchOptions.headers['x-fb-lsd'] = lsd;
+                fetchOptions.body = bodyParams.toString();
+
+                const response = await fetchPostWithResolution(apiURL, fetchOptions);
+                if (response.status === 429) {
+                    const error = new Error('Rate limited by Instagram (429)');
+                    error.status = 429;
+                    throw error;
+                }
+                if (response.status === 401 || response.status === 403) {
+                    const error = new Error(`Access denied (${response.status}). Make sure you are logged in.`);
+                    error.status = response.status;
+                    throw error;
+                }
+                if ((response.status === 404 || response.redirected) && index < endpoints.length - 1) {
+                    continue;
+                }
+                if (!response.ok || response.redirected) {
+                    const error = new Error(`Failed to load profile feed (${response.status || 'redirected'})`);
+                    error.status = response.status || 0;
+                    throw error;
+                }
+
+                const text = await response.text();
+                return parseInstagramGraphqlResponse(text);
+            }
+
+            throw new Error('Failed to load profile feed');
         }
 
         async function waitRateLimitCountdown(seconds, run) {
@@ -262,7 +426,7 @@ const profileDownloader = Object.freeze(
             for (let attempt = 0; ; attempt++) {
                 await waitWhilePaused(run);
                 try {
-                    const page = await fetchProfileFeedPage({ ...params, signal: run.controller.signal });
+                    const page = await fetchProfileGraphqlPage({ ...params, signal: run.controller.signal });
                     if (state.isRateLimited) updateState({ isRateLimited: false });
                     return page;
                 } catch (error) {
@@ -335,6 +499,50 @@ const profileDownloader = Object.freeze(
             };
         }
 
+        function buildSlideDescriptorFromNormalized(postData, mediaItem, usedBaseNames) {
+            const mediaId = getMediaId(mediaItem?.id);
+            const fallbackExt = mediaItem?.format || (mediaItem?.isVideo ? 'mp4' : 'jpg');
+
+            const values = getDownloadFilenameValues(postData, mediaItem);
+            let baseName = clampBaseName(
+                downloadFilenamePreferences.formatMedia(DOWNLOAD_FILENAME_SCOPES.POST, values),
+            );
+
+            const progressiveItem = {
+                ...mediaItem,
+                width: mediaItem.progressiveWidth || 0,
+                height: mediaItem.progressiveHeight || 0,
+                videoBitrate: 0,
+                videoCodec: '',
+            };
+            const fallbackValues = getDownloadFilenameValues(postData, progressiveItem);
+            let fallbackBaseName = clampBaseName(
+                downloadFilenamePreferences.formatMedia(DOWNLOAD_FILENAME_SCOPES.POST, fallbackValues),
+            );
+
+            if (usedBaseNames.has(baseName.toLowerCase()) && mediaId) {
+                baseName = clampBaseName(`${baseName.slice(0, Math.max(1, 139 - mediaId.length))}_${mediaId}`);
+            }
+            usedBaseNames.add(baseName.toLowerCase());
+
+            if (fallbackBaseName !== baseName && usedBaseNames.has(fallbackBaseName.toLowerCase()) && mediaId) {
+                fallbackBaseName = clampBaseName(
+                    `${fallbackBaseName.slice(0, Math.max(1, 139 - mediaId.length))}_${mediaId}`,
+                );
+            }
+            if (fallbackBaseName !== baseName) {
+                usedBaseNames.add(fallbackBaseName.toLowerCase());
+            }
+
+            return {
+                media: mediaItem,
+                mediaId: mediaId || `${postData.id}_${usedBaseNames.size}`,
+                baseName,
+                fallbackBaseName,
+                fallbackExt,
+            };
+        }
+
         function preparePostRecord(rawPost, fallbackUsername, usedBaseNames) {
             const code = rawPost.code || '';
             const postId = String(rawPost.pk ?? (code ? convertToPostId(code) : ''));
@@ -354,37 +562,45 @@ const profileDownloader = Object.freeze(
                 Array.isArray(rawPost.carousel_media) && rawPost.carousel_media.length
                     ? rawPost.carousel_media
                     : [rawPost];
+            const carouselCount = Number(rawPost.carousel_media_count || 0);
+            const incompleteCarousel =
+                carouselCount > 1 &&
+                (!Array.isArray(rawPost.carousel_media) || rawPost.carousel_media.length < carouselCount);
             const slides = rawSlides.map((rawSlide) => buildSlideDescriptor(postData, rawSlide, usedBaseNames));
 
-            return { postData, slides };
+            return { postData, slides, incompleteCarousel };
         }
 
-        async function enrichPostSlides(postRecord) {
-            const { postData, slides } = postRecord;
+        async function fetchFullPostMediaList(postData) {
+            if (postData.code) {
+                const enrichedData = await downloadPostPhotos(postData.code);
+                if (enrichedData?.media?.length) return enrichedData.media;
+            }
+            if (postData.id) {
+                const rawFull = await getPostPhotosFromMediaInfoAPI(postData.id);
+                if (rawFull) {
+                    const rawSlides =
+                        Array.isArray(rawFull.carousel_media) && rawFull.carousel_media.length
+                            ? rawFull.carousel_media
+                            : [rawFull];
+                    return rawSlides.map(extractMediaData).filter(Boolean);
+                }
+            }
+            return null;
+        }
+
+        async function enrichPostRecord(postRecord, usedBaseNames) {
+            const { postData, slides, incompleteCarousel } = postRecord;
             const missingAnyMedia = slides.some((slide) => !slide.media);
             const wantsDashUpgrade =
                 !videoDownloadPreferences.usesProgressive() &&
                 slides.some((slide) => slide.media?.isVideo && !slide.media.dash);
 
-            if (!missingAnyMedia && !wantsDashUpgrade) return;
+            if (!incompleteCarousel && !missingAnyMedia && !wantsDashUpgrade) return [];
 
             try {
-                let enrichedMediaList = null;
-                if (missingAnyMedia && postData.code) {
-                    const enrichedData = await downloadPostPhotos(postData.code);
-                    if (enrichedData?.media?.length) enrichedMediaList = enrichedData.media;
-                }
-                if (!enrichedMediaList && postData.id) {
-                    const rawFull = await getPostPhotosFromMediaInfoAPI(postData.id);
-                    if (rawFull) {
-                        const rawSlides =
-                            Array.isArray(rawFull.carousel_media) && rawFull.carousel_media.length
-                                ? rawFull.carousel_media
-                                : [rawFull];
-                        enrichedMediaList = rawSlides.map(extractMediaData).filter(Boolean);
-                    }
-                }
-                if (!enrichedMediaList?.length) return;
+                const enrichedMediaList = await fetchFullPostMediaList(postData);
+                if (!enrichedMediaList?.length) return [];
 
                 const byId = new Map(
                     enrichedMediaList
@@ -392,14 +608,31 @@ const profileDownloader = Object.freeze(
                         .filter(([id]) => Boolean(id)),
                 );
 
+                const existingIds = new Set();
                 slides.forEach((slide, index) => {
+                    existingIds.add(slide.mediaId);
                     const matched =
                         byId.get(slide.mediaId) ||
                         (enrichedMediaList.length === slides.length ? enrichedMediaList[index] : null);
                     if (matched) slide.media = matched;
                 });
+
+                const addedSlides = [];
+                if (incompleteCarousel) {
+                    for (const item of enrichedMediaList) {
+                        const itemId = getMediaId(item.id);
+                        if (itemId && existingIds.has(itemId)) continue;
+                        if (itemId) existingIds.add(itemId);
+                        const descriptor = buildSlideDescriptorFromNormalized(postData, item, usedBaseNames);
+                        slides.push(descriptor);
+                        addedSlides.push(descriptor);
+                    }
+                    postRecord.incompleteCarousel = false;
+                }
+                return addedSlides;
             } catch (error) {
                 console.log(error);
+                return [];
             }
         }
 
@@ -458,6 +691,276 @@ const profileDownloader = Object.freeze(
             }
         }
 
+        async function checkDuplicatesForItems(targetUsername, folder, slides) {
+            if (!slides.length) return new Set();
+            const items = slides.map((slide) => ({
+                mediaId: slide.mediaId,
+                baseName: slide.baseName,
+                fallbackBaseName: slide.fallbackBaseName,
+            }));
+            const dupRes = await sendRuntimeMessage({
+                type: 'IGD_PROFILE_CHECK_DUPLICATES',
+                username: targetUsername,
+                folder,
+                items,
+            });
+            if (dupRes?.ok && Array.isArray(dupRes.skippedIds)) {
+                return new Set(dupRes.skippedIds.map(String));
+            }
+            return new Set();
+        }
+
+        async function processPostRecords({
+            rawItems,
+            targetUsername,
+            folder,
+            run,
+            usedBaseNames,
+            seenPostIds,
+            seenShortcodes,
+        }) {
+            const postRecords = [];
+            const dedupCandidates = [];
+
+            for (const rawPost of rawItems) {
+                const dedupPostKey = String(rawPost.pk ?? rawPost.id ?? rawPost.code ?? '');
+                if (!dedupPostKey || seenPostIds.has(dedupPostKey)) continue;
+                seenPostIds.add(dedupPostKey);
+                if (rawPost.code) seenShortcodes.add(rawPost.code);
+
+                const record = preparePostRecord(rawPost, targetUsername, usedBaseNames);
+                postRecords.push(record);
+                for (const slide of record.slides) {
+                    dedupCandidates.push(slide);
+                }
+            }
+
+            if (!postRecords.length) return 0;
+
+            const skippedSet = await checkDuplicatesForItems(targetUsername, folder, dedupCandidates);
+
+            for (const postRecord of postRecords) {
+                await waitWhilePaused(run);
+
+                if (postRecord.incompleteCarousel) {
+                    const extraSlides = await enrichPostRecord(postRecord, usedBaseNames);
+                    if (extraSlides.length) {
+                        const extraSkipped = await checkDuplicatesForItems(targetUsername, folder, extraSlides);
+                        for (const id of extraSkipped) skippedSet.add(id);
+                    }
+                }
+
+                const pendingSlides = [];
+                let skippedInPost = 0;
+                for (const slide of postRecord.slides) {
+                    if (skippedSet.has(slide.mediaId)) skippedInPost++;
+                    else pendingSlides.push(slide);
+                }
+
+                if (skippedInPost > 0) {
+                    updateState({ skipped: state.skipped + skippedInPost });
+                }
+
+                if (pendingSlides.length === 0) {
+                    updateState({ postsProcessed: state.postsProcessed + 1 });
+                    continue;
+                }
+
+                await enrichPostRecord(postRecord, usedBaseNames);
+
+                for (const slide of pendingSlides) {
+                    await waitWhilePaused(run);
+                    if (!slide.media?.url) {
+                        updateState({ failed: state.failed + 1 });
+                        continue;
+                    }
+
+                    try {
+                        const dlRes = await downloadSlideWithRetries(slide, targetUsername, folder, run);
+                        if (dlRes.skipped) {
+                            updateState({ skipped: state.skipped + 1 });
+                        } else {
+                            updateState({
+                                downloaded: state.downloaded + 1,
+                                itemProgress: 100,
+                            });
+                            await sleep(400 + Math.random() * 500, run.controller.signal);
+                        }
+                    } catch (error) {
+                        if (error?.name === 'AbortError') throw error;
+                        console.log(error);
+                        updateState({ failed: state.failed + 1 });
+                    }
+                }
+
+                updateState({ postsProcessed: state.postsProcessed + 1 });
+            }
+
+            return postRecords.length;
+        }
+
+        function mergeTemplates(existing, incoming) {
+            const byKey = new Map();
+            const sourceRank = { network: 2, require: 1, fiber: 0 };
+
+            for (const tpl of [...existing, ...(incoming || [])]) {
+                if (!tpl?.docId) continue;
+                const key = `${tpl.endpoint || '/graphql/query'}|${tpl.docId}`;
+                const prev = byKey.get(key);
+                if (!prev || (sourceRank[tpl.source] ?? 0) > (sourceRank[prev.source] ?? 0)) {
+                    byKey.set(key, tpl);
+                }
+            }
+
+            const priority = (tpl) => {
+                if (tpl.source === 'network' && tpl.isPaginationQuery) return 0;
+                if (tpl.isPaginationQuery) return 1;
+                if (tpl.source === 'network' && !tpl.isPaginationQuery) return 2;
+                return 3;
+            };
+
+            return [...byKey.values()].sort((a, b) => priority(a) - priority(b));
+        }
+
+        function collectVisibleProfileShortcodes(targetUsername) {
+            const expectedLower = targetUsername.toLowerCase();
+            const shortcodes = [];
+            const found = new Set();
+
+            for (const link of document.querySelectorAll('main a[href]')) {
+                if (link.closest('header') || link.closest('[role="dialog"]')) continue;
+                let pathname = '';
+                try {
+                    pathname = new URL(link.href, IG_BASE_URL).pathname;
+                } catch {
+                    continue;
+                }
+                const match = pathname.match(/^(?:\/([A-Za-z0-9._]+))?\/(p|reel|reels|tv)\/([A-Za-z0-9_-]+)\/?$/);
+                if (!match) continue;
+                if (match[1] && match[1].toLowerCase() !== expectedLower) continue;
+                const shortcode = match[3];
+                if (!found.has(shortcode)) {
+                    found.add(shortcode);
+                    shortcodes.push(shortcode);
+                }
+            }
+            return shortcodes;
+        }
+
+        async function runDomScrollFallbackRound({
+            targetUsername,
+            folder,
+            run,
+            usedBaseNames,
+            seenPostIds,
+            seenShortcodes,
+            stagnantRounds,
+        }) {
+            const currentPathUser = getProfileUsername(window.location.pathname);
+            if (currentPathUser.toLowerCase() !== targetUsername.toLowerCase()) {
+                return { done: true, progressed: false, stagnantRounds };
+            }
+
+            const visibleShortcodes = collectVisibleProfileShortcodes(targetUsername);
+            const newShortcodes = visibleShortcodes.filter((code) => !seenShortcodes.has(code));
+
+            let downloadedOrChecked = 0;
+            for (const shortcode of newShortcodes) {
+                await waitWhilePaused(run);
+                seenShortcodes.add(shortcode);
+                updateState({
+                    phase: 'Scanning profile grid...',
+                    currentItemLabel: shortcode,
+                    itemProgress: 0,
+                });
+
+                try {
+                    const postData = await downloadPostPhotos(shortcode);
+                    if (!postData?.media?.length) {
+                        updateState({
+                            failed: state.failed + 1,
+                            postsProcessed: state.postsProcessed + 1,
+                        });
+                        continue;
+                    }
+
+                    if (postData.id) seenPostIds.add(String(postData.id));
+                    const slides = postData.media.map((item) =>
+                        buildSlideDescriptorFromNormalized(postData, item, usedBaseNames),
+                    );
+                    const skippedSet = await checkDuplicatesForItems(targetUsername, folder, slides);
+
+                    for (const slide of slides) {
+                        await waitWhilePaused(run);
+                        if (skippedSet.has(slide.mediaId)) {
+                            updateState({ skipped: state.skipped + 1 });
+                            continue;
+                        }
+                        try {
+                            const dlRes = await downloadSlideWithRetries(slide, targetUsername, folder, run);
+                            if (dlRes.skipped) {
+                                updateState({ skipped: state.skipped + 1 });
+                            } else {
+                                updateState({
+                                    downloaded: state.downloaded + 1,
+                                    itemProgress: 100,
+                                });
+                                await sleep(400 + Math.random() * 500, run.controller.signal);
+                            }
+                        } catch (error) {
+                            if (error?.name === 'AbortError') throw error;
+                            console.log(error);
+                            updateState({ failed: state.failed + 1 });
+                        }
+                    }
+
+                    updateState({ postsProcessed: state.postsProcessed + 1 });
+                    downloadedOrChecked++;
+                    if (state.totalPosts !== null && state.postsProcessed >= state.totalPosts) {
+                        return { done: true, progressed: true, stagnantRounds: 0 };
+                    }
+                    await sleep(500 + Math.random() * 500, run.controller.signal);
+                } catch (error) {
+                    if (error?.name === 'AbortError') throw error;
+                    console.log(error);
+                    updateState({
+                        failed: state.failed + 1,
+                        postsProcessed: state.postsProcessed + 1,
+                    });
+                }
+            }
+
+            if (state.totalPosts !== null && state.postsProcessed >= state.totalPosts) {
+                return { done: true, progressed: downloadedOrChecked > 0, stagnantRounds: 0 };
+            }
+
+            const prevHeight = document.documentElement.scrollHeight;
+            const prevCount = seenShortcodes.size;
+            updateState({ phase: 'Scrolling profile for more posts...', currentItemLabel: '', itemProgress: 0 });
+
+            if (stagnantRounds >= 1) {
+                window.scrollBy(0, -400);
+                await sleep(300, run.controller.signal);
+            }
+            window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+            await sleep(1800, run.controller.signal);
+
+            const afterShortcodes = collectVisibleProfileShortcodes(targetUsername).filter(
+                (code) => !seenShortcodes.has(code),
+            );
+            const grew =
+                downloadedOrChecked > 0 ||
+                afterShortcodes.length > 0 ||
+                seenShortcodes.size > prevCount ||
+                document.documentElement.scrollHeight > prevHeight;
+
+            return {
+                done: false,
+                progressed: grew,
+                stagnantRounds: grew ? 0 : stagnantRounds + 1,
+            };
+        }
+
         async function start(username) {
             const targetUsername = String(username || getProfileUsername() || '').trim();
             if (!targetUsername) return;
@@ -502,7 +1005,6 @@ const profileDownloader = Object.freeze(
                     webInfo = await getProfileInfoFromWebApi(targetUsername, run.controller.signal);
                 }
 
-                const resolvedUserId = profileInfo.userId || webInfo?.userId || '';
                 const resolvedTotalPosts = profileInfo.mediaCount ?? webInfo?.mediaCount ?? null;
                 if (resolvedTotalPosts !== null) {
                     updateState({ totalPosts: resolvedTotalPosts });
@@ -519,140 +1021,128 @@ const profileDownloader = Object.freeze(
                     }
                 }
 
-                let mode = 'username';
-                let userId = resolvedUserId;
-                let maxId = '';
-                let pageNumber = 1;
+                let candidateTemplates = mergeTemplates([], profileInfo.graphqlTemplates);
+                let relayPvFlags = { ...(profileInfo.relayPvFlags || {}) };
+                const failedTemplateKeys = new Set();
                 const seenCursors = new Set();
                 const seenPostIds = new Set();
+                const seenShortcodes = new Set();
                 const usedBaseNames = new Set();
 
-                while (true) {
+                let cursor = '';
+                let hasMore = true;
+                let pageNumber = 1;
+
+                if (profileInfo.initialConnection?.items?.length) {
+                    updateState({ phase: 'Processing initial profile posts...' });
+                    await processPostRecords({
+                        rawItems: profileInfo.initialConnection.items,
+                        targetUsername,
+                        folder,
+                        run,
+                        usedBaseNames,
+                        seenPostIds,
+                        seenShortcodes,
+                    });
+                    hasMore = Boolean(profileInfo.initialConnection.hasNextPage);
+                    cursor = profileInfo.initialConnection.endCursor || '';
+                    if (cursor) seenCursors.add(cursor);
+                    pageNumber = 2;
+                }
+
+                if (state.totalPosts !== null && state.postsProcessed >= state.totalPosts) {
+                    hasMore = false;
+                }
+
+                let stagnantRounds = 0;
+
+                while (hasMore) {
                     await waitWhilePaused(run);
-                    updateState({ phase: `Fetching page ${pageNumber}...`, currentItemLabel: '', itemProgress: 0 });
 
-                    let page;
-                    try {
-                        page = await fetchPageWithBackoff(
-                            { username: targetUsername, userId, maxId, mode },
-                            run,
-                        );
-                    } catch (error) {
-                        if (
-                            pageNumber === 1 &&
-                            mode === 'username' &&
-                            error?.name !== 'AbortError' &&
-                            error?.status !== 429 &&
-                            error?.status !== 401 &&
-                            error?.status !== 403
-                        ) {
-                            if (!userId) {
-                                userId = await getUserIdFromSearch(targetUsername);
-                            }
-                            if (userId) {
-                                mode = 'userId';
-                                page = await fetchPageWithBackoff(
-                                    { username: targetUsername, userId, maxId, mode },
-                                    run,
-                                );
-                            } else {
-                                throw error;
-                            }
-                        } else {
-                            throw error;
-                        }
-                    }
+                    const latestInfo = await getProfileInfoFromDom(targetUsername);
+                    candidateTemplates = mergeTemplates(candidateTemplates, latestInfo.graphqlTemplates);
+                    relayPvFlags = { ...relayPvFlags, ...(latestInfo.relayPvFlags || {}) };
 
-                    const postRecords = [];
-                    const dedupCandidates = [];
+                    const nextTemplate = candidateTemplates.find((tpl) => {
+                        const key = `${tpl.endpoint || '/graphql/query'}|${tpl.docId}`;
+                        if (failedTemplateKeys.has(key)) return false;
+                        if (cursor && !tpl.isPaginationQuery) return false;
+                        return true;
+                    });
 
-                    for (const rawPost of page.items) {
-                        const dedupPostKey = String(rawPost.pk ?? rawPost.id ?? rawPost.code ?? '');
-                        if (!dedupPostKey || seenPostIds.has(dedupPostKey)) continue;
-                        seenPostIds.add(dedupPostKey);
+                    if (nextTemplate) {
+                        const tplKey = `${nextTemplate.endpoint || '/graphql/query'}|${nextTemplate.docId}`;
+                        updateState({ phase: `Fetching page ${pageNumber}...`, currentItemLabel: '', itemProgress: 0 });
+                        try {
+                            const page = await fetchPageWithBackoff(
+                                {
+                                    username: targetUsername,
+                                    cursor,
+                                    template: nextTemplate,
+                                    relayPvFlags,
+                                },
+                                run,
+                            );
 
-                        const record = preparePostRecord(rawPost, targetUsername, usedBaseNames);
-                        postRecords.push(record);
-                        for (const slide of record.slides) {
-                            dedupCandidates.push({
-                                mediaId: slide.mediaId,
-                                baseName: slide.baseName,
-                                fallbackBaseName: slide.fallbackBaseName,
+                            const addedCount = await processPostRecords({
+                                rawItems: page.items,
+                                targetUsername,
+                                folder,
+                                run,
+                                usedBaseNames,
+                                seenPostIds,
+                                seenShortcodes,
                             });
-                        }
-                    }
 
-                    let skippedSet = new Set();
-                    if (dedupCandidates.length > 0) {
-                        const dupRes = await sendRuntimeMessage({
-                            type: 'IGD_PROFILE_CHECK_DUPLICATES',
-                            username: targetUsername,
-                            folder,
-                            items: dedupCandidates,
-                        });
-                        if (dupRes?.ok && Array.isArray(dupRes.skippedIds)) {
-                            skippedSet = new Set(dupRes.skippedIds.map(String));
-                        }
-                    }
-
-                    for (const postRecord of postRecords) {
-                        await waitWhilePaused(run);
-
-                        const pendingSlides = [];
-                        let skippedInPost = 0;
-                        for (const slide of postRecord.slides) {
-                            if (skippedSet.has(slide.mediaId)) skippedInPost++;
-                            else pendingSlides.push(slide);
-                        }
-
-                        if (skippedInPost > 0) {
-                            updateState({ skipped: state.skipped + skippedInPost });
-                        }
-
-                        if (pendingSlides.length === 0) {
-                            updateState({ postsProcessed: state.postsProcessed + 1 });
-                            continue;
-                        }
-
-                        await enrichPostSlides(postRecord);
-
-                        for (const slide of pendingSlides) {
-                            await waitWhilePaused(run);
-                            if (!slide.media?.url) {
-                                updateState({ failed: state.failed + 1 });
+                            if (cursor && addedCount === 0 && page.nextMaxId && seenCursors.has(page.nextMaxId)) {
+                                failedTemplateKeys.add(tplKey);
                                 continue;
                             }
 
-                            try {
-                                const dlRes = await downloadSlideWithRetries(slide, targetUsername, folder, run);
-                                if (dlRes.skipped) {
-                                    updateState({ skipped: state.skipped + 1 });
-                                } else {
-                                    updateState({
-                                        downloaded: state.downloaded + 1,
-                                        itemProgress: 100,
-                                    });
-                                    await sleep(400 + Math.random() * 500, run.controller.signal);
-                                }
-                            } catch (error) {
-                                if (error?.name === 'AbortError') throw error;
-                                console.log(error);
-                                updateState({ failed: state.failed + 1 });
+                            if (!page.moreAvailable || !page.nextMaxId || seenCursors.has(page.nextMaxId)) {
+                                hasMore = false;
+                                break;
                             }
+                            if (state.totalPosts !== null && state.postsProcessed >= state.totalPosts) {
+                                hasMore = false;
+                                break;
+                            }
+
+                            seenCursors.add(page.nextMaxId);
+                            cursor = page.nextMaxId;
+                            pageNumber++;
+                            stagnantRounds = 0;
+
+                            updateState({
+                                phase: 'Waiting before next page...',
+                                currentItemLabel: '',
+                                itemProgress: 0,
+                            });
+                            await sleep(1200 + Math.random() * 1000, run.controller.signal);
+                            continue;
+                        } catch (error) {
+                            if (error?.name === 'AbortError') throw error;
+                            if (error?.status === 401 || error?.status === 403) throw error;
+                            console.log(error);
+                            failedTemplateKeys.add(tplKey);
+                            continue;
                         }
-
-                        updateState({ postsProcessed: state.postsProcessed + 1 });
                     }
 
-                    if (!page.moreAvailable || !page.nextMaxId || seenCursors.has(page.nextMaxId)) {
-                        break;
+                    // Tier 2: DOM grid scroll fallback when no working GraphQL pagination template is available
+                    const fallbackResult = await runDomScrollFallbackRound({
+                        targetUsername,
+                        folder,
+                        run,
+                        usedBaseNames,
+                        seenPostIds,
+                        seenShortcodes,
+                        stagnantRounds,
+                    });
+                    stagnantRounds = fallbackResult.stagnantRounds;
+                    if (fallbackResult.done || stagnantRounds >= 3) {
+                        hasMore = false;
                     }
-                    seenCursors.add(page.nextMaxId);
-                    maxId = page.nextMaxId;
-                    pageNumber++;
-
-                    updateState({ phase: 'Waiting before next page...', currentItemLabel: '', itemProgress: 0 });
-                    await sleep(1200 + Math.random() * 1000, run.controller.signal);
                 }
 
                 updateState({
