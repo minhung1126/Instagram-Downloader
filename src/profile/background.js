@@ -181,10 +181,7 @@ async function getSession(sessionId, fallbackInfo = null) {
                 userFolder,
                 mode,
                 rootFolderName,
-                displayPath:
-                    mode === 'fs'
-                        ? `${rootFolderName}/${userFolder}/`
-                        : `Downloads/${rootFolderName}/${userFolder}/`,
+                displayPath: formatDisplayPath(mode, rootFolderName, userFolder),
                 writerTarget: 'offscreen',
                 writerClosed: false,
                 pickerWindowId: null,
@@ -318,9 +315,8 @@ function settlePendingPickerWaiter(sessionId, outcome) {
 }
 
 async function promptSessionPicker({ mode, sessionId, username }) {
-    const url = chrome.runtime.getURL(
-        `${FOLDER_PICKER_PATH}?mode=${encodeURIComponent(mode)}&sessionId=${encodeURIComponent(sessionId)}&username=${encodeURIComponent(username)}`,
-    );
+    const query = new URLSearchParams({ mode, sessionId, username }).toString();
+    const url = chrome.runtime.getURL(`${FOLDER_PICKER_PATH}?${query}`);
 
     const created = await chrome.windows.create({
         url,
@@ -359,6 +355,11 @@ async function closeSessionPickerWindow(session) {
         await chrome.windows.remove(windowId).catch(() => {});
     }
     session.pickerWindowId = null;
+}
+
+function formatDisplayPath(mode, rootFolderName, userFolder) {
+    if (mode === 'fs') return `${rootFolderName}/${userFolder}/`;
+    return `Downloads/${rootFolderName}/${userFolder}/`;
 }
 
 function getBucketKey(session) {
@@ -778,10 +779,7 @@ async function handleInitSession(message, sender) {
         writerTarget = mode === 'fs' ? 'picker-writer' : 'offscreen';
         pickerWindowId = pickerRes.pickerWindowId ?? null;
     } else if (settings.mode === 'fs') {
-        const check = await sendOffscreenMessage({ type: 'IGD_WRITER_CHECK_FS' }).catch(() => ({
-            ok: false,
-            granted: false,
-        }));
+        const check = await sendOffscreenMessage({ type: 'IGD_WRITER_CHECK_FS' }).catch(() => null);
         if (check?.granted) {
             mode = 'fs';
             rootFolderName = check.rootFolderName || settings.rootFolderName || DEFAULT_ROOT_FOLDER;
@@ -806,8 +804,7 @@ async function handleInitSession(message, sender) {
         writerTarget = 'offscreen';
     }
 
-    const displayPath =
-        mode === 'fs' ? `${rootFolderName}/${userFolder}/` : `Downloads/${rootFolderName}/${userFolder}/`;
+    const displayPath = formatDisplayPath(mode, rootFolderName, userFolder);
 
     const session = {
         sessionId,
@@ -883,17 +880,11 @@ async function handleDownloadItem(message, sender) {
     }
 
     const index = await getOrBuildDedupIndex(session);
-    if (
-        isItemAlreadyDownloaded(index, {
-            mediaId: message.mediaId,
-            baseName: message.baseName,
-            fallbackBaseName: message.fallbackBaseName,
-        })
-    ) {
+    const { mediaId, baseName, fallbackBaseName, requestId } = message;
+    if (isItemAlreadyDownloaded(index, { mediaId, baseName, fallbackBaseName })) {
         return { ok: true, skipped: true };
     }
 
-    const { requestId } = message;
     activeRequestDownloads.set(requestId, {
         sessionId: session.sessionId,
         downloadId: null,
