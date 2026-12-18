@@ -141,7 +141,8 @@ const profileDownloader = Object.freeze(
         }
 
         function getProfileUsername(pathname = window.location.pathname) {
-            const parts = String(pathname || '').split('/').filter(Boolean);
+            const rawPath = String(pathname || '');
+            const parts = rawPath.split('/').filter(Boolean);
             if (parts.length !== 1 && !(parts.length === 2 && PROFILE_SUBTABS.has(parts[1].toLowerCase()))) {
                 return '';
             }
@@ -284,7 +285,8 @@ const profileDownloader = Object.freeze(
         }
 
         function parseInstagramGraphqlResponse(text) {
-            const cleaned = String(text || '').trim().replace(/^for\s*\(\s*;\s*;\s*\)\s*;?/, '');
+            const rawText = String(text || '');
+            const cleaned = rawText.trim().replace(/^for\s*\(\s*;\s*;\s*\)\s*;?/, '');
             if (!cleaned) throw new Error('Empty GraphQL response from Instagram');
             if (cleaned.startsWith('<')) throw new Error('Unexpected HTML response from Instagram');
 
@@ -687,9 +689,11 @@ const profileDownloader = Object.freeze(
                     postData.user.username = enrichedPost.user.username;
                 }
 
-                const byId = new Map(
-                    enrichedMediaList.map((item) => [getMediaId(item.id), item]).filter(([id]) => Boolean(id)),
-                );
+                const byId = new Map();
+                for (const item of enrichedMediaList) {
+                    const itemId = getMediaId(item.id);
+                    if (itemId) byId.set(itemId, item);
+                }
 
                 const existingIds = new Set();
                 const renamedSlides = [];
@@ -1361,10 +1365,7 @@ const profileDownloader = Object.freeze(
                 }).catch(() => {});
             }
             if (!run.mode) {
-                sendRuntimeMessage({
-                    type: 'IGD_PROFILE_END_SESSION',
-                    sessionId: run.sessionId,
-                }).catch(() => {});
+                sendRuntimeMessage({ type: 'IGD_PROFILE_END_SESSION', sessionId: run.sessionId }).catch(() => {});
             }
             updateState({ phase: 'Stopping...', isRateLimited: false });
         }

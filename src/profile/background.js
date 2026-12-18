@@ -674,18 +674,20 @@ async function handleDownloadsModeItem(session, message, requestId) {
             }
             if (active?.aborted) {
                 if (offscreenRes.blobUrl) {
-                    sendOffscreenMessage({ type: 'IGD_WRITER_REVOKE_BLOB', blobUrl: offscreenRes.blobUrl }).catch(
-                        () => {},
-                    );
+                    sendOffscreenMessage({
+                        type: 'IGD_WRITER_REVOKE_BLOB',
+                        blobUrl: offscreenRes.blobUrl,
+                    }).catch(() => {});
                 }
                 return { ok: false, error: 'Aborted', status: 0, aborted: true };
             }
 
             if (offscreenRes.usedProgressiveFallback) {
                 if (offscreenRes.blobUrl) {
-                    sendOffscreenMessage({ type: 'IGD_WRITER_REVOKE_BLOB', blobUrl: offscreenRes.blobUrl }).catch(
-                        () => {},
-                    );
+                    sendOffscreenMessage({
+                        type: 'IGD_WRITER_REVOKE_BLOB',
+                        blobUrl: offscreenRes.blobUrl,
+                    }).catch(() => {});
                 }
                 chosenBase = sanitizePathSegment(fallbackBaseName || baseName, 'instagram_download');
                 contentType = offscreenRes.contentType || '';
