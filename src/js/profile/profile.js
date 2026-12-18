@@ -72,9 +72,7 @@ const profileDownloader = Object.freeze(
         }
 
         function getProfileUsername(pathname = window.location.pathname) {
-            const parts = String(pathname || '')
-                .split('/')
-                .filter(Boolean);
+            const parts = String(pathname || '').split('/').filter(Boolean);
             if (parts.length !== 1 && !(parts.length === 2 && PROFILE_SUBTABS.has(parts[1].toLowerCase()))) {
                 return '';
             }
@@ -217,9 +215,7 @@ const profileDownloader = Object.freeze(
         }
 
         function parseInstagramGraphqlResponse(text) {
-            const cleaned = String(text || '')
-                .trim()
-                .replace(/^for\s*\(\s*;\s*;\s*\)\s*;?/, '');
+            const cleaned = String(text || '').trim().replace(/^for\s*\(\s*;\s*;\s*\)\s*;?/, '');
             if (!cleaned) throw new Error('Empty GraphQL response from Instagram');
             if (cleaned.startsWith('<')) throw new Error('Unexpected HTML response from Instagram');
 
@@ -603,9 +599,7 @@ const profileDownloader = Object.freeze(
                 if (!enrichedMediaList?.length) return [];
 
                 const byId = new Map(
-                    enrichedMediaList
-                        .map((item) => [getMediaId(item.id), item])
-                        .filter(([id]) => Boolean(id)),
+                    enrichedMediaList.map((item) => [getMediaId(item.id), item]).filter(([id]) => Boolean(id)),
                 );
 
                 const existingIds = new Set();
@@ -1072,7 +1066,11 @@ const profileDownloader = Object.freeze(
 
                     if (nextTemplate) {
                         const tplKey = `${nextTemplate.endpoint || '/graphql/query'}|${nextTemplate.docId}`;
-                        updateState({ phase: `Fetching page ${pageNumber}...`, currentItemLabel: '', itemProgress: 0 });
+                        updateState({
+                            phase: `Fetching page ${pageNumber}...`,
+                            currentItemLabel: '',
+                            itemProgress: 0,
+                        });
                         try {
                             const page = await fetchPageWithBackoff(
                                 {

@@ -103,12 +103,7 @@
             video_versions: Array.isArray(slide.video_versions)
                 ? slide.video_versions
                       .filter((v) => v && typeof v.url === 'string')
-                      .map((v) => ({
-                          url: v.url,
-                          width: v.width ?? 0,
-                          height: v.height ?? 0,
-                          type: v.type ?? null,
-                      }))
+                      .map((v) => ({ url: v.url, width: v.width ?? 0, height: v.height ?? 0, type: v.type ?? null }))
                 : null,
             video_dash_manifest: typeof slide.video_dash_manifest === 'string' ? slide.video_dash_manifest : null,
             has_audio: typeof slide.has_audio === 'boolean' ? slide.has_audio : undefined,
@@ -229,12 +224,13 @@
 
         if (/^\d+$/.test(docId)) {
             const key = `${endpoint}|${docId}`;
+            const fallbackName = isPaginationQuery
+                ? 'PolarisProfilePostsTabContentQuery_connection'
+                : 'PolarisProfilePostsQuery';
             capturedTemplates.set(key, {
                 endpoint,
                 docId,
-                friendlyName:
-                    friendlyName ||
-                    (isPaginationQuery ? 'PolarisProfilePostsTabContentQuery_connection' : 'PolarisProfilePostsQuery'),
+                friendlyName: friendlyName || fallbackName,
                 variables: sanitizeJsonValue(variables),
                 isPaginationQuery,
                 source: 'network',
@@ -259,6 +255,15 @@
         );
     }
 
+    async function observeFetchResponse(promise, reqMeta) {
+        try {
+            const response = await promise;
+            if (!response || typeof response.clone !== 'function') return;
+            const [params, text] = await Promise.all([reqMeta.bodyPromise, response.clone().text()]);
+            handleCapturedGraphql(reqMeta.endpoint, params, text);
+        } catch {}
+    }
+
     function installPassiveNetworkHooks() {
         try {
             const origFetch = window.fetch;
@@ -277,20 +282,7 @@
                     } catch {}
 
                     const promise = origFetch.apply(this, arguments);
-                    if (reqMeta) {
-                        promise
-                            .then((response) => {
-                                try {
-                                    if (!response || typeof response.clone !== 'function') return;
-                                    Promise.all([reqMeta.bodyPromise, response.clone().text()])
-                                        .then(([params, text]) => {
-                                            handleCapturedGraphql(reqMeta.endpoint, params, text);
-                                        })
-                                        .catch(() => {});
-                                } catch {}
-                            })
-                            .catch(() => {});
-                    }
+                    if (reqMeta) observeFetchResponse(promise, reqMeta);
                     return promise;
                 };
             }
@@ -532,11 +524,8 @@
         }
 
         const moduleTemplates = discoverRelayModules(relayPvFlags);
-        const graphqlTemplates = mergeTemplates([
-            ...capturedTemplates.values(),
-            ...fiberTemplates,
-            ...moduleTemplates,
-        ]);
+        const allTemplates = [...capturedTemplates.values(), ...fiberTemplates, ...moduleTemplates];
+        const graphqlTemplates = mergeTemplates(allTemplates);
 
         const cachedConn = capturedInitialConnections.get(username);
         const initialConnection =
