@@ -1,7 +1,7 @@
 {
     "name": "Instagram Downloader",
     "description": "Download Photos and Videos from Instagram Post, Reels, TV, Stories",
-    "version": "6.1.1",
+    "version": "6.1.2",
     "manifest_version": 3,
     "icons": {
         "16": "icons/icon16.png",
@@ -12,7 +12,7 @@
     "permissions": ["downloads", "storage", "offscreen"],
     "host_permissions": ["https://www.instagram.com/*", "https://*.fbcdn.net/*", "https://*.cdninstagram.com/*"],
     "background": {
-        "service_worker": "src/js/background.js"
+        "service_worker": "src/profile/background.js"
     },
     "action": {
         "default_icon": "icons/icon128.png"
@@ -30,8 +30,7 @@
                 "src/style/base.css",
                 "src/style/legacy-download.css",
                 "src/style/inline-download.css",
-                "src/style/settings.css",
-                "src/style/profile-download.css"
+                "src/style/settings.css"
             ],
             "run_at": "document_start"
         },
@@ -48,9 +47,7 @@
                 "src/js/post/post.js",
                 "src/js/stories/story.js",
                 "src/js/zip.js",
-                "lib/js.cookie.min.js",
-                "src/js/profile/profile.js",
-                "src/js/profile/profile-download-button.js"
+                "lib/js.cookie.min.js"
             ]
         },
         {
@@ -67,7 +64,12 @@
         },
         {
             "matches": ["https://www.instagram.com/*"],
-            "js": ["src/js/global/profile-view-handler.js"],
+            "js": ["src/profile/profile.js", "src/profile/profile-download-button.js"],
+            "css": ["src/profile/profile-download.css"]
+        },
+        {
+            "matches": ["https://www.instagram.com/*"],
+            "js": ["src/profile/profile-view-handler.js"],
             "css": [],
             "run_at": "document_start",
             "world": "MAIN"

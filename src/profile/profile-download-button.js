@@ -190,6 +190,7 @@
                 <div><span>Failed</span><strong data-stat="failed">0</strong></div>
             </div>
             <p class="igd-profile-card-detail"></p>
+            <p class="igd-profile-card-warning" hidden></p>
             <div class="igd-profile-card-actions"></div>`;
 
         card.querySelector('.igd-profile-card-close').addEventListener('click', () => {
@@ -205,6 +206,7 @@
             else if (action === 'resume') profileDownloader.resume();
             else if (action === 'stop') profileDownloader.stop();
             else if (action === 'close') profileDownloader.dismiss();
+            else if (action === 'change-folder') profileDownloader.openFolderPicker();
             else if (action === 'clear-history') {
                 actionBtn.disabled = true;
                 profileDownloader.clearHistory(current.username).finally(() => {
@@ -267,9 +269,18 @@
         } else if (state.noticeMessage) {
             detailEl.textContent = state.noticeMessage;
         } else {
-            const base = `Downloads/${state.folder}/`;
+            const base = state.displayPath || (state.folder ? `${state.folder}/` : '');
             const suffix = state.currentItemLabel ? `${state.phase} · ${state.currentItemLabel}` : state.phase;
             detailEl.textContent = suffix ? `${base} · ${suffix}` : base;
+        }
+
+        const warningEl = card.querySelector('.igd-profile-card-warning');
+        if (state.warningMessage) {
+            warningEl.textContent = state.warningMessage;
+            warningEl.hidden = false;
+        } else {
+            warningEl.textContent = '';
+            warningEl.hidden = true;
         }
 
         const actionsEl = card.querySelector('.igd-profile-card-actions');
@@ -286,6 +297,9 @@
                     <button type="button" class="igd-profile-card-btn is-danger" data-action="stop">Stop</button>`;
             } else {
                 actionsEl.innerHTML = `
+                    <button type="button" class="igd-profile-card-btn" data-action="change-folder">
+                        Change folder
+                    </button>
                     <button type="button" class="igd-profile-card-btn" data-action="clear-history">
                         Clear skip history
                     </button>

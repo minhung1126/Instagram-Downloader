@@ -39,6 +39,7 @@ const profileDownloader = Object.freeze(
             return {
                 username: '',
                 folder: '',
+                displayPath: '',
                 status: 'idle', // idle | running | paused | completed | stopped | error
                 phase: '',
                 isRateLimited: false,
@@ -51,6 +52,7 @@ const profileDownloader = Object.freeze(
                 itemProgress: 0,
                 errorMessage: '',
                 noticeMessage: '',
+                warningMessage: '',
                 cardVisible: false,
             };
         }
@@ -67,8 +69,75 @@ const profileDownloader = Object.freeze(
         }
 
         function updateState(patch) {
+            const prev = state;
             state = { ...state, ...patch };
             emitState();
+            if (activeRun?.sessionId && activeRun.mode === 'fs') {
+                const meaningfulChange =
+                    state.status !== prev.status ||
+                    state.downloaded !== prev.downloaded ||
+                    state.skipped !== prev.skipped ||
+                    state.failed !== prev.failed ||
+                    state.currentItemLabel !== prev.currentItemLabel ||
+                    (state.phase !== prev.phase && !/\(\d+%\)$/.test(state.phase));
+                if (meaningfulChange) {
+                    sendRuntimeMessage({
+                        type: 'IGD_PROFILE_SESSION_STATUS',
+                        sessionId: activeRun.sessionId,
+                        downloaded: state.downloaded,
+                        skipped: state.skipped,
+                        failed: state.failed,
+                        phase: state.phase,
+                        currentItemLabel: state.currentItemLabel,
+                    }).catch(() => {});
+                }
+            }
+        }
+
+        function syncSettingsFromStorage() {
+            try {
+                const rawTemplates = localStorage.getItem(DOWNLOAD_FILENAME_TEMPLATE_STORAGE_KEY);
+                if (rawTemplates) {
+                    const parsed = JSON.parse(rawTemplates);
+                    if (parsed && typeof parsed === 'object') {
+                        for (const scope of Object.values(DOWNLOAD_FILENAME_SCOPES)) {
+                            if (!Array.isArray(parsed[scope])) continue;
+                            const current = downloadFilenamePreferences.get(scope);
+                            if (JSON.stringify(current) !== JSON.stringify(parsed[scope])) {
+                                downloadFilenamePreferences.set(scope, parsed[scope]);
+                            }
+                        }
+                    }
+                }
+            } catch {}
+
+            try {
+                const savedDateFormat = localStorage.getItem(DOWNLOAD_DATE_FORMAT_STORAGE_KEY);
+                if (
+                    savedDateFormat &&
+                    DOWNLOAD_DATE_FORMATS.includes(savedDateFormat) &&
+                    savedDateFormat !== downloadFilenamePreferences.dateFormat
+                ) {
+                    downloadFilenamePreferences.setDateFormat(savedDateFormat);
+                }
+            } catch {}
+
+            try {
+                const savedVideoMode = localStorage.getItem(VIDEO_DOWNLOAD_MODE_STORAGE_KEY);
+                if (savedVideoMode && savedVideoMode !== videoDownloadPreferences.mode) {
+                    videoDownloadPreferences.setMode(savedVideoMode);
+                }
+            } catch {}
+
+            try {
+                const rawFallback = localStorage.getItem(VIDEO_DOWNLOAD_FALLBACK_STORAGE_KEY);
+                if (rawFallback !== null) {
+                    const enabled = rawFallback !== 'false';
+                    if (enabled !== videoDownloadPreferences.fallbackEnabled) {
+                        videoDownloadPreferences.setFallbackEnabled(enabled);
+                    }
+                }
+            } catch {}
         }
 
         function getProfileUsername(pathname = window.location.pathname) {
@@ -436,22 +505,27 @@ const profileDownloader = Object.freeze(
             }
         }
 
-        function buildSlideDescriptor(postData, rawSlide, usedBaseNames) {
-            const media = extractMediaData(rawSlide);
-            const mediaId = getMediaId(media?.id ?? rawSlide?.pk ?? rawSlide?.id);
+        function computeSlideNames(postData, media, rawSlide, mediaId, usedBaseNames, previousSlide = null) {
+            if (previousSlide?.baseName) {
+                usedBaseNames.delete(previousSlide.baseName.toLowerCase());
+            }
+            if (previousSlide?.fallbackBaseName) {
+                usedBaseNames.delete(previousSlide.fallbackBaseName.toLowerCase());
+            }
+
             const fallbackExt = media?.format || (rawSlide?.media_type && rawSlide.media_type !== 1 ? 'mp4' : 'jpg');
 
-            const itemForNaming = media || {
-                id: mediaId || postData.id,
-                takenAt: rawSlide?.taken_at ?? postData.date,
-                isVideo: rawSlide?.media_type !== undefined && rawSlide.media_type !== 1,
-                originalFilename: '',
-                width: 0,
-                height: 0,
-                progressiveWidth: 0,
-                progressiveHeight: 0,
-                videoBitrate: 0,
-                videoCodec: '',
+            const itemForNaming = {
+                id: mediaId || media?.id || postData.id,
+                takenAt: media?.takenAt ?? rawSlide?.taken_at ?? rawSlide?.taken_at_timestamp ?? postData.date,
+                isVideo: media?.isVideo ?? (rawSlide?.media_type !== undefined && rawSlide.media_type !== 1),
+                originalFilename: media?.originalFilename || '',
+                width: media?.width || 0,
+                height: media?.height || 0,
+                progressiveWidth: media?.progressiveWidth || 0,
+                progressiveHeight: media?.progressiveHeight || 0,
+                videoBitrate: media?.videoBitrate || 0,
+                videoCodec: media?.videoCodec || '',
                 format: fallbackExt,
             };
 
@@ -472,22 +546,39 @@ const profileDownloader = Object.freeze(
                 downloadFilenamePreferences.formatMedia(DOWNLOAD_FILENAME_SCOPES.POST, fallbackValues),
             );
 
-            if (usedBaseNames.has(baseName.toLowerCase()) && mediaId) {
-                baseName = clampBaseName(`${baseName.slice(0, Math.max(1, 139 - mediaId.length))}_${mediaId}`);
+            const dedupSuffix =
+                mediaId || (postData.id ? `${postData.id}_${usedBaseNames.size + 1}` : String(usedBaseNames.size + 1));
+            if (usedBaseNames.has(baseName.toLowerCase())) {
+                baseName = clampBaseName(`${baseName.slice(0, Math.max(1, 139 - dedupSuffix.length))}_${dedupSuffix}`);
             }
             usedBaseNames.add(baseName.toLowerCase());
 
-            if (fallbackBaseName !== baseName && usedBaseNames.has(fallbackBaseName.toLowerCase()) && mediaId) {
+            if (fallbackBaseName !== baseName && usedBaseNames.has(fallbackBaseName.toLowerCase())) {
                 fallbackBaseName = clampBaseName(
-                    `${fallbackBaseName.slice(0, Math.max(1, 139 - mediaId.length))}_${mediaId}`,
+                    `${fallbackBaseName.slice(0, Math.max(1, 139 - dedupSuffix.length))}_${dedupSuffix}`,
                 );
             }
             if (fallbackBaseName !== baseName) {
                 usedBaseNames.add(fallbackBaseName.toLowerCase());
             }
 
+            return { baseName, fallbackBaseName, fallbackExt };
+        }
+
+        function buildSlideDescriptor(postData, rawSlide, usedBaseNames) {
+            const media = extractMediaData(rawSlide);
+            const mediaId = getMediaId(media?.id ?? rawSlide?.pk ?? rawSlide?.id);
+            const { baseName, fallbackBaseName, fallbackExt } = computeSlideNames(
+                postData,
+                media,
+                rawSlide,
+                mediaId,
+                usedBaseNames,
+            );
+
             return {
                 media,
+                rawSlide,
                 mediaId: mediaId || `${postData.id}_${usedBaseNames.size}`,
                 baseName,
                 fallbackBaseName,
@@ -497,41 +588,17 @@ const profileDownloader = Object.freeze(
 
         function buildSlideDescriptorFromNormalized(postData, mediaItem, usedBaseNames) {
             const mediaId = getMediaId(mediaItem?.id);
-            const fallbackExt = mediaItem?.format || (mediaItem?.isVideo ? 'mp4' : 'jpg');
-
-            const values = getDownloadFilenameValues(postData, mediaItem);
-            let baseName = clampBaseName(
-                downloadFilenamePreferences.formatMedia(DOWNLOAD_FILENAME_SCOPES.POST, values),
+            const { baseName, fallbackBaseName, fallbackExt } = computeSlideNames(
+                postData,
+                mediaItem,
+                null,
+                mediaId,
+                usedBaseNames,
             );
-
-            const progressiveItem = {
-                ...mediaItem,
-                width: mediaItem.progressiveWidth || 0,
-                height: mediaItem.progressiveHeight || 0,
-                videoBitrate: 0,
-                videoCodec: '',
-            };
-            const fallbackValues = getDownloadFilenameValues(postData, progressiveItem);
-            let fallbackBaseName = clampBaseName(
-                downloadFilenamePreferences.formatMedia(DOWNLOAD_FILENAME_SCOPES.POST, fallbackValues),
-            );
-
-            if (usedBaseNames.has(baseName.toLowerCase()) && mediaId) {
-                baseName = clampBaseName(`${baseName.slice(0, Math.max(1, 139 - mediaId.length))}_${mediaId}`);
-            }
-            usedBaseNames.add(baseName.toLowerCase());
-
-            if (fallbackBaseName !== baseName && usedBaseNames.has(fallbackBaseName.toLowerCase()) && mediaId) {
-                fallbackBaseName = clampBaseName(
-                    `${fallbackBaseName.slice(0, Math.max(1, 139 - mediaId.length))}_${mediaId}`,
-                );
-            }
-            if (fallbackBaseName !== baseName) {
-                usedBaseNames.add(fallbackBaseName.toLowerCase());
-            }
 
             return {
                 media: mediaItem,
+                rawSlide: null,
                 mediaId: mediaId || `${postData.id}_${usedBaseNames.size}`,
                 baseName,
                 fallbackBaseName,
@@ -541,13 +608,14 @@ const profileDownloader = Object.freeze(
 
         function preparePostRecord(rawPost, fallbackUsername, usedBaseNames) {
             const code = rawPost.code || '';
-            const postId = String(rawPost.pk ?? (code ? convertToPostId(code) : ''));
+            const postId = getMediaId(rawPost.pk ?? rawPost.id) || (code ? convertToPostId(code) : '');
+            const captionText = rawPost.caption?.text ?? rawPost.edge_media_to_caption?.edges?.[0]?.node?.text ?? '';
             const postData = {
                 type: DOWNLOAD_FILENAME_SCOPES.POST,
                 id: postId,
                 code,
-                date: rawPost.taken_at,
-                title: rawPost.caption?.text?.split('\n')[0] || '',
+                date: rawPost.taken_at ?? rawPost.taken_at_timestamp ?? null,
+                title: captionText ? captionText.split('\n')[0] : '',
                 user: {
                     username: rawPost.user?.username || fallbackUsername,
                 },
@@ -567,10 +635,10 @@ const profileDownloader = Object.freeze(
             return { postData, slides, incompleteCarousel };
         }
 
-        async function fetchFullPostMediaList(postData) {
+        async function fetchFullPostData(postData) {
             if (postData.code) {
                 const enrichedData = await downloadPostPhotos(postData.code);
-                if (enrichedData?.media?.length) return enrichedData.media;
+                if (enrichedData?.media?.length) return enrichedData;
             }
             if (postData.id) {
                 const rawFull = await getPostPhotosFromMediaInfoAPI(postData.id);
@@ -579,7 +647,14 @@ const profileDownloader = Object.freeze(
                         Array.isArray(rawFull.carousel_media) && rawFull.carousel_media.length
                             ? rawFull.carousel_media
                             : [rawFull];
-                    return rawSlides.map(extractMediaData).filter(Boolean);
+                    return {
+                        date: rawFull.taken_at ?? null,
+                        title: rawFull.caption?.text?.split('\n')[0] || '',
+                        user: {
+                            username: rawFull.user?.username || '',
+                        },
+                        media: rawSlides.map(extractMediaData).filter(Boolean),
+                    };
                 }
             }
             return null;
@@ -587,28 +662,60 @@ const profileDownloader = Object.freeze(
 
         async function enrichPostRecord(postRecord, usedBaseNames) {
             const { postData, slides, incompleteCarousel } = postRecord;
+            const templateTokens = downloadFilenamePreferences.get(DOWNLOAD_FILENAME_SCOPES.POST);
             const missingAnyMedia = slides.some((slide) => !slide.media);
             const wantsDashUpgrade =
                 !videoDownloadPreferences.usesProgressive() &&
                 slides.some((slide) => slide.media?.isVideo && !slide.media.dash);
+            const needsDate =
+                templateTokens.includes('date') &&
+                !postData.date &&
+                slides.some((slide) => !slide.media?.takenAt && !slide.rawSlide?.taken_at);
 
-            if (!incompleteCarousel && !missingAnyMedia && !wantsDashUpgrade) return [];
+            if (!incompleteCarousel && !missingAnyMedia && !wantsDashUpgrade && !needsDate) {
+                return { addedSlides: [], renamedSlides: [] };
+            }
 
             try {
-                const enrichedMediaList = await fetchFullPostMediaList(postData);
-                if (!enrichedMediaList?.length) return [];
+                const enrichedPost = await fetchFullPostData(postData);
+                const enrichedMediaList = enrichedPost?.media;
+                if (!enrichedMediaList?.length) return { addedSlides: [], renamedSlides: [] };
+
+                if (!postData.date && enrichedPost.date) postData.date = enrichedPost.date;
+                if (!postData.title && enrichedPost.title) postData.title = enrichedPost.title;
+                if (!postData.user.username && enrichedPost.user?.username) {
+                    postData.user.username = enrichedPost.user.username;
+                }
 
                 const byId = new Map(
                     enrichedMediaList.map((item) => [getMediaId(item.id), item]).filter(([id]) => Boolean(id)),
                 );
 
                 const existingIds = new Set();
+                const renamedSlides = [];
                 slides.forEach((slide, index) => {
                     existingIds.add(slide.mediaId);
                     const matched =
                         byId.get(slide.mediaId) ||
                         (enrichedMediaList.length === slides.length ? enrichedMediaList[index] : null);
                     if (matched) slide.media = matched;
+
+                    const prevBaseName = slide.baseName;
+                    const prevFallbackBaseName = slide.fallbackBaseName;
+                    const updatedNames = computeSlideNames(
+                        postData,
+                        slide.media,
+                        slide.rawSlide,
+                        slide.mediaId,
+                        usedBaseNames,
+                        slide,
+                    );
+                    slide.baseName = updatedNames.baseName;
+                    slide.fallbackBaseName = updatedNames.fallbackBaseName;
+                    slide.fallbackExt = updatedNames.fallbackExt;
+                    if (slide.baseName !== prevBaseName || slide.fallbackBaseName !== prevFallbackBaseName) {
+                        renamedSlides.push(slide);
+                    }
                 });
 
                 const addedSlides = [];
@@ -623,10 +730,10 @@ const profileDownloader = Object.freeze(
                     }
                     postRecord.incompleteCarousel = false;
                 }
-                return addedSlides;
+                return { addedSlides, renamedSlides };
             } catch (error) {
                 console.log(error);
-                return [];
+                return { addedSlides: [], renamedSlides: [] };
             }
         }
 
@@ -646,6 +753,7 @@ const profileDownloader = Object.freeze(
 
                 const response = await sendRuntimeMessage({
                     type: 'IGD_PROFILE_DOWNLOAD_ITEM',
+                    sessionId: run.sessionId,
                     requestId,
                     username,
                     folder,
@@ -665,7 +773,19 @@ const profileDownloader = Object.freeze(
                     throw createAbortError();
                 }
 
+                if (response?.permissionLost) {
+                    const error = new Error(response.error || 'Folder write permission was lost.');
+                    error.permissionLost = true;
+                    throw error;
+                }
+
                 if (response?.ok) {
+                    if (response.filenameOverridden && !state.warningMessage) {
+                        updateState({
+                            warningMessage:
+                                'Another extension or browser setting overrode the Chrome Downloads path/name. Click "Change folder" and pick a Local Folder instead.',
+                        });
+                    }
                     return response;
                 }
 
@@ -685,7 +805,7 @@ const profileDownloader = Object.freeze(
             }
         }
 
-        async function checkDuplicatesForItems(targetUsername, folder, slides) {
+        async function checkDuplicatesForItems(targetUsername, folder, slides, run) {
             if (!slides.length) return new Set();
             const items = slides.map((slide) => ({
                 mediaId: slide.mediaId,
@@ -694,10 +814,16 @@ const profileDownloader = Object.freeze(
             }));
             const dupRes = await sendRuntimeMessage({
                 type: 'IGD_PROFILE_CHECK_DUPLICATES',
+                sessionId: run?.sessionId || '',
                 username: targetUsername,
                 folder,
                 items,
             });
+            if (dupRes?.permissionLost) {
+                const error = new Error(dupRes.error || 'Folder write permission was lost.');
+                error.permissionLost = true;
+                throw error;
+            }
             if (dupRes?.ok && Array.isArray(dupRes.skippedIds)) {
                 return new Set(dupRes.skippedIds.map(String));
             }
@@ -731,20 +857,21 @@ const profileDownloader = Object.freeze(
 
             if (!postRecords.length) return 0;
 
-            const skippedSet = await checkDuplicatesForItems(targetUsername, folder, dedupCandidates);
+            const skippedSet = await checkDuplicatesForItems(targetUsername, folder, dedupCandidates, run);
 
             for (const postRecord of postRecords) {
                 await waitWhilePaused(run);
 
                 if (postRecord.incompleteCarousel) {
-                    const extraSlides = await enrichPostRecord(postRecord, usedBaseNames);
-                    if (extraSlides.length) {
-                        const extraSkipped = await checkDuplicatesForItems(targetUsername, folder, extraSlides);
+                    const { addedSlides, renamedSlides } = await enrichPostRecord(postRecord, usedBaseNames);
+                    const toCheck = [...addedSlides, ...renamedSlides];
+                    if (toCheck.length) {
+                        const extraSkipped = await checkDuplicatesForItems(targetUsername, folder, toCheck, run);
                         for (const id of extraSkipped) skippedSet.add(id);
                     }
                 }
 
-                const pendingSlides = [];
+                let pendingSlides = [];
                 let skippedInPost = 0;
                 for (const slide of postRecord.slides) {
                     if (skippedSet.has(slide.mediaId)) skippedInPost++;
@@ -760,7 +887,22 @@ const profileDownloader = Object.freeze(
                     continue;
                 }
 
-                await enrichPostRecord(postRecord, usedBaseNames);
+                const { renamedSlides } = await enrichPostRecord(postRecord, usedBaseNames);
+                if (renamedSlides.length) {
+                    const renamedSkipped = await checkDuplicatesForItems(targetUsername, folder, renamedSlides, run);
+                    if (renamedSkipped.size) {
+                        const newlySkipped = pendingSlides.filter((slide) => renamedSkipped.has(slide.mediaId));
+                        if (newlySkipped.length) {
+                            updateState({ skipped: state.skipped + newlySkipped.length });
+                            pendingSlides = pendingSlides.filter((slide) => !renamedSkipped.has(slide.mediaId));
+                        }
+                    }
+                }
+
+                if (pendingSlides.length === 0) {
+                    updateState({ postsProcessed: state.postsProcessed + 1 });
+                    continue;
+                }
 
                 for (const slide of pendingSlides) {
                     await waitWhilePaused(run);
@@ -781,7 +923,7 @@ const profileDownloader = Object.freeze(
                             await sleep(400 + Math.random() * 500, run.controller.signal);
                         }
                     } catch (error) {
-                        if (error?.name === 'AbortError') throw error;
+                        if (error?.name === 'AbortError' || error?.permissionLost) throw error;
                         console.log(error);
                         updateState({ failed: state.failed + 1 });
                     }
@@ -882,7 +1024,7 @@ const profileDownloader = Object.freeze(
                     const slides = postData.media.map((item) =>
                         buildSlideDescriptorFromNormalized(postData, item, usedBaseNames),
                     );
-                    const skippedSet = await checkDuplicatesForItems(targetUsername, folder, slides);
+                    const skippedSet = await checkDuplicatesForItems(targetUsername, folder, slides, run);
 
                     for (const slide of slides) {
                         await waitWhilePaused(run);
@@ -902,7 +1044,7 @@ const profileDownloader = Object.freeze(
                                 await sleep(400 + Math.random() * 500, run.controller.signal);
                             }
                         } catch (error) {
-                            if (error?.name === 'AbortError') throw error;
+                            if (error?.name === 'AbortError' || error?.permissionLost) throw error;
                             console.log(error);
                             updateState({ failed: state.failed + 1 });
                         }
@@ -915,7 +1057,7 @@ const profileDownloader = Object.freeze(
                     }
                     await sleep(500 + Math.random() * 500, run.controller.signal);
                 } catch (error) {
-                    if (error?.name === 'AbortError') throw error;
+                    if (error?.name === 'AbortError' || error?.permissionLost) throw error;
                     console.log(error);
                     updateState({
                         failed: state.failed + 1,
@@ -963,8 +1105,12 @@ const profileDownloader = Object.freeze(
                 return;
             }
 
+            syncSettingsFromStorage();
+
             const folder = sanitizeFolderName(targetUsername);
             const run = {
+                sessionId: `igd-sess-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                mode: '',
                 controller: new AbortController(),
                 paused: false,
                 resumeResolvers: [],
@@ -976,23 +1122,34 @@ const profileDownloader = Object.freeze(
                 ...createInitialState(),
                 username: targetUsername,
                 folder,
+                displayPath: `${folder}/`,
                 status: 'running',
-                phase: 'Initializing...',
+                phase: 'Choosing save folder...',
                 cardVisible: true,
             });
 
             try {
                 const initRes = await sendRuntimeMessage({
                     type: 'IGD_PROFILE_INIT_SESSION',
+                    sessionId: run.sessionId,
                     username: targetUsername,
                     folder,
                 });
+                if (initRes?.canceled) {
+                    state = createInitialState();
+                    emitState();
+                    return;
+                }
                 if (!initRes?.ok) {
                     throw new Error(initRes?.error || 'Failed to initialize download session');
                 }
                 if (run.controller.signal.aborted) throw createAbortError();
 
-                updateState({ phase: 'Reading profile info...' });
+                run.mode = initRes.mode || '';
+                updateState({
+                    displayPath: initRes.displayPath || `${folder}/`,
+                    phase: 'Reading profile info...',
+                });
                 let profileInfo = await getProfileInfoFromDom(targetUsername);
                 let webInfo = null;
                 if (!profileInfo.userId || profileInfo.mediaCount === null) {
@@ -1119,7 +1276,7 @@ const profileDownloader = Object.freeze(
                             await sleep(1200 + Math.random() * 1000, run.controller.signal);
                             continue;
                         } catch (error) {
-                            if (error?.name === 'AbortError') throw error;
+                            if (error?.name === 'AbortError' || error?.permissionLost) throw error;
                             if (error?.status === 401 || error?.status === 403) throw error;
                             console.log(error);
                             failedTemplateKeys.add(tplKey);
@@ -1169,6 +1326,7 @@ const profileDownloader = Object.freeze(
                     });
                 }
             } finally {
+                sendRuntimeMessage({ type: 'IGD_PROFILE_END_SESSION', sessionId: run.sessionId }).catch(() => {});
                 if (activeRun === run) activeRun = null;
             }
         }
@@ -1196,9 +1354,23 @@ const profileDownloader = Object.freeze(
             run.controller.abort();
             resolvers.forEach((resolve) => resolve());
             if (requestId) {
-                sendRuntimeMessage({ type: 'IGD_PROFILE_ABORT_ITEM', requestId }).catch(() => {});
+                sendRuntimeMessage({
+                    type: 'IGD_PROFILE_ABORT_ITEM',
+                    sessionId: run.sessionId,
+                    requestId,
+                }).catch(() => {});
+            }
+            if (!run.mode) {
+                sendRuntimeMessage({
+                    type: 'IGD_PROFILE_END_SESSION',
+                    sessionId: run.sessionId,
+                }).catch(() => {});
             }
             updateState({ phase: 'Stopping...', isRateLimited: false });
+        }
+
+        function openFolderPicker() {
+            sendRuntimeMessage({ type: 'IGD_PROFILE_OPEN_FOLDER_PICKER' }).catch(() => {});
         }
 
         async function clearHistory(username) {
@@ -1249,6 +1421,7 @@ const profileDownloader = Object.freeze(
             resume,
             stop,
             clearHistory,
+            openFolderPicker,
             dismiss,
             showCard,
             getState,

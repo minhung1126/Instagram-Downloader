@@ -7,10 +7,10 @@ main();
 
 function main() {
     const repository = process.env.GITHUB_REPOSITORY;
-    const currentTag = process.env.RELEASE_TAG || process.env.GITHUB_REF_NAME;
+    const currentTag = process.env.GITHUB_REF_NAME;
 
     if (!repository || !currentTag) {
-        console.error('GITHUB_REPOSITORY and RELEASE_TAG (or GITHUB_REF_NAME) are required.');
+        console.error('GITHUB_REPOSITORY and GITHUB_REF_NAME are required.');
         process.exit(1);
     }
 

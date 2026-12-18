@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Instagram Downloader — Save Folder</title>
+        <link rel="stylesheet" href="folder-picker.css" />
+        <script type="module" src="folder-picker.js"></script>
+    </head>
+    <body>
+        <main class="igd-picker-shell">
+            <header class="igd-picker-header">
+                <div class="igd-picker-title-row">
+                    <h1>Save Folder Settings</h1>
+                    <span class="igd-picker-badge" id="current-folder-badge" hidden></span>
+                </div>
+                <p class="igd-picker-subtitle" id="picker-subtitle">
+                    Posts are saved inside <code>&lt;Selected Folder&gt;/&lt;username&gt;/</code> using the file name
+                    templates from Instagram's left-sidebar Downloader settings.
+                </p>
+            </header>
+
+            <p class="igd-picker-alert is-error" id="picker-error" hidden></p>
+            <p class="igd-picker-alert is-success" id="picker-success" hidden></p>
+
+            <section id="setup-view" class="igd-picker-stack">
+                <section class="igd-picker-card" id="fs-option-card">
+                    <div class="igd-picker-card-top">
+                        <h2>Local Folder (Recommended)</h2>
+                        <span class="igd-picker-pill">Direct write</span>
+                    </div>
+                    <p class="igd-picker-help">
+                        Write files directly into any folder on your computer, avoiding Chrome download prompts and
+                        extension filename conflicts.
+                    </p>
+                    <div class="igd-picker-actions">
+                        <button type="button" class="igd-btn is-primary" id="regrant-btn" hidden></button>
+                        <button type="button" class="igd-btn is-primary" id="choose-fs-btn">
+                            Choose folder on computer...
+                        </button>
+                    </div>
+                    <p class="igd-picker-note">
+                        Chrome does not allow selecting the root <code>Downloads</code> or system folders directly. Pick
+                        or create a subfolder such as <code>Instagram-Downloader</code>.
+                    </p>
+                </section>
+
+                <section class="igd-picker-card">
+                    <div class="igd-picker-card-top">
+                        <h2>Chrome Downloads Subfolder</h2>
+                    </div>
+                    <p class="igd-picker-help">
+                        Save inside Chrome's default Downloads directory without granting folder write permissions.
+                    </p>
+                    <label class="igd-field">
+                        <span>Subfolder name</span>
+                        <input
+                            type="text"
+                            id="downloads-subfolder-input"
+                            value="Instagram-Downloader"
+                            placeholder="Instagram-Downloader"
+                            autocomplete="off"
+                            spellcheck="false"
+                        />
+                    </label>
+                    <div class="igd-preview">
+                        <span>Save path</span>
+                        <code id="downloads-path-preview">Downloads/Instagram-Downloader/username/</code>
+                    </div>
+                    <div class="igd-picker-actions">
+                        <button type="button" class="igd-btn" id="use-downloads-btn">
+                            Use Chrome Downloads subfolder
+                        </button>
+                    </div>
+                </section>
+
+                <div class="igd-picker-footer" id="manage-footer" hidden>
+                    <button type="button" class="igd-btn" id="close-manage-btn">Close</button>
+                </div>
+            </section>
+
+            <section id="writer-view" class="igd-picker-card igd-writer-card" hidden>
+                <div class="igd-picker-card-top">
+                    <h2 id="writer-target-title">Saving posts...</h2>
+                    <span class="igd-picker-pill is-active">Active writer</span>
+                </div>
+                <div class="igd-preview">
+                    <span>Destination</span>
+                    <code id="writer-destination-path"></code>
+                </div>
+                <div class="igd-writer-stats">
+                    <div><span>Downloaded</span><strong id="writer-stat-downloaded">0</strong></div>
+                    <div><span>Skipped</span><strong id="writer-stat-skipped">0</strong></div>
+                    <div><span>Failed</span><strong id="writer-stat-failed">0</strong></div>
+                </div>
+                <p class="igd-picker-help" id="writer-phase">Preparing download...</p>
+                <p class="igd-picker-note">
+                    Keep this small helper window open while saving to the selected folder; it will close automatically
+                    when finished.
+                </p>
+                <div class="igd-picker-actions">
+                    <button type="button" class="igd-btn is-primary" id="refocus-tab-btn">
+                        Return to Instagram tab
+                    </button>
+                </div>
+            </section>
+        </main>
+    </body>
+</html>

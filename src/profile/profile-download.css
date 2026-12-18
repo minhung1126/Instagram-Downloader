@@ -227,8 +227,19 @@
     line-height: 16px;
 }
 
+.igd-profile-card-warning {
+    margin: 8px 0 0;
+    padding: 7px 9px;
+    border-radius: 8px;
+    background: rgb(217 119 6 / 14%);
+    color: #d97706;
+    font-size: 11.5px;
+    line-height: 15px;
+}
+
 .igd-profile-card-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 12px;

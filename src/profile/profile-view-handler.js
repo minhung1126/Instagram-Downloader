@@ -91,7 +91,7 @@
             pk: slide.pk ?? null,
             id: slide.id ?? null,
             code: slide.code ?? null,
-            taken_at: slide.taken_at ?? null,
+            taken_at: slide.taken_at ?? slide.taken_at_timestamp ?? null,
             media_type: slide.media_type ?? null,
             image_versions2: Array.isArray(slide.image_versions2?.candidates)
                 ? {
@@ -119,7 +119,12 @@
             carousel_media: Array.isArray(node.carousel_media)
                 ? node.carousel_media.map(sanitizeCarouselSlide).filter(Boolean)
                 : null,
-            caption: node.caption && typeof node.caption.text === 'string' ? { text: node.caption.text } : null,
+            caption:
+                node.caption && typeof node.caption.text === 'string'
+                    ? { text: node.caption.text }
+                    : typeof node.edge_media_to_caption?.edges?.[0]?.node?.text === 'string'
+                      ? { text: node.edge_media_to_caption.edges[0].node.text }
+                      : null,
             user:
                 node.user && typeof node.user === 'object'
                     ? {
