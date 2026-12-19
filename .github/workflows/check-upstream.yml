@@ -1,0 +1,215 @@
+name: Check Upstream
+
+permissions:
+    contents: read
+    issues: write
+
+on:
+    schedule:
+        - cron: '23 2 * * *'
+    workflow_dispatch:
+
+concurrency:
+    group: check-upstream
+    cancel-in-progress: false
+
+env:
+    UPSTREAM_REPO: hoaianle/Instagram-Downloader
+    UPSTREAM_BRANCH: main
+    ISSUE_TITLE: 'Upstream updates available (hoaianle/Instagram-Downloader)'
+
+jobs:
+    check:
+        name: Check Upstream Commits
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v6
+              with:
+                  fetch-depth: 0
+
+            - name: Check upstream main and manage tracking issue
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+
+                  git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" "${UPSTREAM_BRANCH}"
+                  UPSTREAM_SHA=$(git rev-parse FETCH_HEAD)
+                  UPSTREAM_SHORT=$(git rev-parse --short FETCH_HEAD)
+
+                  ISSUES_JSON=$(gh issue list --state all --limit 30 --json number,title,state,body)
+
+                  if git merge-base --is-ancestor "${UPSTREAM_SHA}" HEAD; then
+                      OPEN_ISSUE_NUM=$(ISSUES_JSON="${ISSUES_JSON}" ISSUE_TITLE="${ISSUE_TITLE}" python3 - <<'PY'
+                  import json
+                  import os
+
+                  issues = json.loads(os.environ.get("ISSUES_JSON", "[]") or "[]")
+                  title = os.environ["ISSUE_TITLE"]
+                  open_matches = sorted(
+                      (i["number"] for i in issues if i.get("title") == title and i.get("state") == "OPEN"),
+                      reverse=True,
+                  )
+                  print(open_matches[0] if open_matches else "")
+                  PY
+                      )
+
+                      if [[ -n "${OPEN_ISSUE_NUM}" ]]; then
+                          gh issue comment "${OPEN_ISSUE_NUM}" \
+                              --body "Upstream \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\` is now merged into \`main\`. Closing this tracking issue."
+                          gh issue close "${OPEN_ISSUE_NUM}"
+                          echo "Closed tracking issue #${OPEN_ISSUE_NUM}."
+                      fi
+
+                      echo "Already up to date with upstream main (${UPSTREAM_SHORT})."
+                      exit 0
+                  fi
+
+                  DECISION=$(ISSUES_JSON="${ISSUES_JSON}" ISSUE_TITLE="${ISSUE_TITLE}" UPSTREAM_SHA="${UPSTREAM_SHA}" python3 - <<'PY'
+                  import json
+                  import os
+                  import re
+
+                  issues = json.loads(os.environ.get("ISSUES_JSON", "[]") or "[]")
+                  title = os.environ["ISSUE_TITLE"]
+                  upstream_sha = os.environ["UPSTREAM_SHA"]
+                  marker_re = re.compile(r"<!--\s*upstream-head:\s*([0-9a-fA-F]+)\s*-->")
+
+                  def extract_marker(body: str) -> str:
+                      match = marker_re.search(body or "")
+                      return match.group(1) if match else ""
+
+                  matching = [i for i in issues if i.get("title") == title]
+                  open_issues = sorted((i for i in matching if i.get("state") == "OPEN"), key=lambda i: i["number"], reverse=True)
+                  closed_issues = sorted((i for i in matching if i.get("state") == "CLOSED"), key=lambda i: i["number"], reverse=True)
+
+                  if open_issues:
+                      latest = open_issues[0]
+                      prev_sha = extract_marker(latest.get("body", ""))
+                      if prev_sha == upstream_sha:
+                          print(f"noop {latest['number']} open_same_sha")
+                      else:
+                          print(f"update {latest['number']} {prev_sha or 'none'}")
+                  elif closed_issues:
+                      latest = closed_issues[0]
+                      prev_sha = extract_marker(latest.get("body", ""))
+                      if prev_sha == upstream_sha:
+                          print(f"noop {latest['number']} closed_same_sha")
+                      else:
+                          print(f"create none {prev_sha or 'none'}")
+                  else:
+                      print("create none none")
+                  PY
+                  )
+
+                  ACTION=$(awk '{print $1}' <<<"${DECISION}")
+                  ISSUE_NUMBER=$(awk '{print $2}' <<<"${DECISION}")
+                  DETAIL=$(awk '{print $3}' <<<"${DECISION}")
+
+                  if [[ "${ACTION}" == "noop" ]]; then
+                      echo "No notification needed (${DETAIL}) for issue #${ISSUE_NUMBER} at ${UPSTREAM_SHORT}."
+                      exit 0
+                  fi
+
+                  MERGE_BASE=$(git merge-base HEAD "${UPSTREAM_SHA}")
+                  AHEAD_COUNT=$(git rev-list --count "HEAD..${UPSTREAM_SHA}")
+                  FORK_VERSION=$(jq -r '.version // "unknown"' manifest.json)
+                  UPSTREAM_VERSION=$(git show "${UPSTREAM_SHA}:manifest.json" 2>/dev/null | jq -r '.version // "unknown"' || echo "unknown")
+
+                  REMOTE_TAGS=$(git ls-remote --tags --refs "https://github.com/${UPSTREAM_REPO}.git" 'refs/tags/v*' 2>/dev/null || true)
+                  LATEST_TAG=$(REMOTE_TAGS="${REMOTE_TAGS}" python3 - <<'PY'
+                  import os
+                  import re
+
+                  raw = os.environ.get("REMOTE_TAGS", "")
+                  pattern = re.compile(r"^refs/tags/(v(\d+)\.(\d+)\.(\d+))$")
+                  tags = []
+                  for line in raw.splitlines():
+                      parts = line.strip().split()
+                      if len(parts) < 2:
+                          continue
+                      match = pattern.match(parts[1])
+                      if match:
+                          ver = tuple(int(match.group(i)) for i in (2, 3, 4))
+                          tags.append((ver, match.group(1)))
+                  if not tags:
+                      print("none")
+                  else:
+                      tags.sort(key=lambda item: item[0], reverse=True)
+                      print(tags[0][1])
+                  PY
+                  )
+
+                  COMMITS_MD=$(git log --no-merges --format='- `%h` %ad %s' --date=short -n 50 "HEAD..${UPSTREAM_SHA}")
+                  if [[ -z "${COMMITS_MD}" ]]; then
+                      COMMITS_MD=$(git log --format='- `%h` %ad %s' --date=short -n 50 "HEAD..${UPSTREAM_SHA}")
+                  fi
+
+                  DIFF_STAT=$(git diff --stat "${MERGE_BASE}..${UPSTREAM_SHA}")
+                  CHANGED_FILES=$(git diff --name-only "${MERGE_BASE}..${UPSTREAM_SHA}")
+
+                  WATCHLIST_MD=$(CHANGED_FILES="${CHANGED_FILES}" python3 - <<'PY'
+                  import os
+
+                  exact_targets = {"manifest.json", "src/js/post/post.js", "src/js/utils.js"}
+                  prefix_targets = (".github/workflows/", "src/js/settings/", "lib/mp4box/")
+                  hits = []
+                  for line in os.environ.get("CHANGED_FILES", "").splitlines():
+                      path = line.strip()
+                      if not path:
+                          continue
+                      if path in exact_targets or path.startswith(prefix_targets):
+                          hits.append(path)
+                  if hits:
+                      print("> [!WARNING]")
+                      print("> Upstream modified sensitive files that may conflict or affect `src/profile/`:")
+                      for path in hits:
+                          print(f"> - `{path}`")
+                  PY
+                  )
+
+                  {
+                      echo "<!-- upstream-head: ${UPSTREAM_SHA} -->"
+                      echo "## Upstream Update Summary"
+                      echo ""
+                      echo "- **Upstream HEAD**: [\`${UPSTREAM_SHORT}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}) (\`${UPSTREAM_BRANCH}\`)"
+                      echo "- **Commits ahead of fork \`main\`**: \`${AHEAD_COUNT}\`"
+                      echo "- **Version**: upstream \`manifest.json\` \`${UPSTREAM_VERSION}\` vs fork \`${FORK_VERSION}\` (latest upstream tag: \`${LATEST_TAG}\`)"
+                      echo "- **Compare**: https://github.com/${UPSTREAM_REPO}/compare/${MERGE_BASE}...${UPSTREAM_SHA}"
+                      if [[ -n "${WATCHLIST_MD}" ]]; then
+                          echo ""
+                          echo "${WATCHLIST_MD}"
+                      fi
+                      echo ""
+                      echo "## Upstream Commits"
+                      echo ""
+                      echo "${COMMITS_MD}"
+                      echo ""
+                      echo "<details><summary>Changed files summary</summary>"
+                      echo ""
+                      echo '```text'
+                      echo "${DIFF_STAT}"
+                      echo '```'
+                      echo "</details>"
+                      echo ""
+                      echo "## Manual Sync Reference"
+                      echo ""
+                      echo '```bash'
+                      echo "git fetch --no-tags https://github.com/${UPSTREAM_REPO}.git ${UPSTREAM_BRANCH}"
+                      echo "git merge --no-ff FETCH_HEAD"
+                      echo "# Keep 4-part version (<upstream>.1) and fork entries in manifest.json"
+                      echo "make format-check"
+                      echo '```'
+                  } > /tmp/issue-body.md
+
+                  if [[ "${ACTION}" == "create" ]]; then
+                      gh issue create --title "${ISSUE_TITLE}" --body-file /tmp/issue-body.md
+                      echo "Created tracking issue for ${UPSTREAM_SHORT}."
+                  else
+                      gh issue edit "${ISSUE_NUMBER}" --body-file /tmp/issue-body.md
+                      gh issue comment "${ISSUE_NUMBER}" \
+                          --body "Upstream \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` advanced to [\`${UPSTREAM_SHORT}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}) (\`${AHEAD_COUNT}\` commit(s) ahead of \`main\`, upstream manifest \`${UPSTREAM_VERSION}\`). Issue description updated."
+                      echo "Updated tracking issue #${ISSUE_NUMBER} for ${UPSTREAM_SHORT}."
+                  fi

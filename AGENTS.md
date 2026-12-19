@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件記錄此 `Instagram-Downloader` fork（`minhung1126/Instagram-Downloader`，上游為 `HOAIAN2/Instagram-Downloader`）的版號規則、架構邊界與開發規範。
+本文件記錄此 `Instagram-Downloader` fork（`minhung1126/Instagram-Downloader`，上游為 `hoaianle/Instagram-Downloader`，舊名 `HOAIAN2/Instagram-Downloader`）的版號規則、架構邊界與開發規範。
 
 ## 1. Fork 隔離與檔案邊界
 
@@ -10,7 +10,7 @@
 - **必要修改的上游檔案需採附加式（additive）**：
   - `manifest.json`：僅維護 `version`、`permissions`（`downloads`、`storage`、`offscreen`）、`background.service_worker`（`src/profile/background.js`），以及附加於 `content_scripts` 尾端的 `src/profile/*` 項目。
   - `.github/workflows/release.yml`：fork 的自動發版流程。
-- **根目錄文件（如 `AGENTS.md`）**：不會被打包進發佈的擴充功能 ZIP（`release.yml` 僅打包 `manifest.json`、`icons`、`lib`、`src`、`LICENSE`、`README.md`）。
+- **根目錄文件（如 `AGENTS.md`）與 Fork 自動化腳本**：`.github/workflows/check-upstream.yml` 屬 fork 專屬 CI 通知檔案，連同 `AGENTS.md` 皆不會被打包進發佈的擴充功能 ZIP（`release.yml` 僅打包 `manifest.json`、`icons`、`lib`、`src`、`LICENSE`、`README.md`）。
 
 ## 2. 版號規則（Versioning）
 
@@ -35,6 +35,10 @@
   - 僅文件、測試、純格式化等不需對外發版的變更：**不要**修改 `manifest.json` 的 `version`。
   - 需要發佈新版本時：遞增 `manifest.json` 的第 4 碼並 push 到 `main`，由 workflow 自動建 tag 與發版（不需手動 push tag）。發版後可執行 `git fetch --tags origin` 同步本地 tag。
 - 使用 `gh` CLI 時，若未設定預設 repo，請加上 `-R minhung1126/Instagram-Downloader`。
+
+### 上游更新通知（Issue）
+- `.github/workflows/check-upstream.yml` 每日排程（`23 2 * * *` UTC，亦可手動 `workflow_dispatch`）檢查上游 `hoaianle/Instagram-Downloader` 的 `main` 是否有尚未合併的新 commit（以 `--no-tags` 抓取，絕不引入上游 3 碼 tag，且不自動合併或推分支）。
+- 偵測到更新時自動建立或更新單一追蹤 Issue（同一上游 commit 不重複通知；合併回 `main` 後下次檢查會自動關閉該 Issue），人工於本地完成合併與測試後再依版號規則發版。
 
 ### Commit 訊息與 Release Notes
 - 使用 Conventional Commits 前綴（如 `feat(profile):`、`fix(profile):`、`chore:`、`docs:`、`style:`）。
