@@ -37,8 +37,8 @@
 - 使用 `gh` CLI 時，若未設定預設 repo，請加上 `-R minhung1126/Instagram-Downloader`。
 
 ### 上游更新通知（Issue）
-- `.github/workflows/check-upstream.yml` 每日排程（`23 2 * * *` UTC，亦可手動 `workflow_dispatch`）檢查上游 `hoaianle/Instagram-Downloader` 的 `main` 是否有尚未合併的新 commit（以 `--no-tags` 抓取，絕不引入上游 3 碼 tag，且不自動合併或推分支）。
-- 偵測到更新時自動建立或更新單一追蹤 Issue（同一上游 commit 不重複通知；合併回 `main` 後下次檢查會自動關閉該 Issue），人工於本地完成合併與測試後再依版號規則發版。
+- `.github/workflows/check-upstream.yml` 每日排程（`23 2 * * *` UTC，亦可手動 `workflow_dispatch`）先以 `git ls-remote --tags` 檢查上游 `hoaianle/Instagram-Downloader` 是否有比目前 fork 基底版號（`manifest.json` 前三碼）更新的 `vX.Y.Z` 版號 tag；若無新版號則直接跳過 `git fetch`。
+- 僅在偵測到上游新版號 tag 時才以 `git fetch --no-tags ... refs/tags/<tag>` 抓取該版號 commit（不追蹤未發版的 `main` commit，絕不引入上游 3 碼 tag，且不自動合併或推分支），並建立或更新單一追蹤 Issue（同一版號與 commit 不重複通知；合併並更新 fork 版號回 `main` 後下次檢查會自動關閉該 Issue），人工於本地完成合併與測試後再依版號規則發版。
 
 ### Commit 訊息與 Release Notes
 - 使用 Conventional Commits 前綴（如 `feat(profile):`、`fix(profile):`、`chore:`、`docs:`、`style:`）。

@@ -15,12 +15,11 @@ concurrency:
 
 env:
     UPSTREAM_REPO: hoaianle/Instagram-Downloader
-    UPSTREAM_BRANCH: main
     ISSUE_TITLE: 'Upstream updates available (hoaianle/Instagram-Downloader)'
 
 jobs:
     check:
-        name: Check Upstream Commits
+        name: Check Upstream Releases
         runs-on: ubuntu-latest
 
         steps:
@@ -29,19 +28,68 @@ jobs:
               with:
                   fetch-depth: 0
 
-            - name: Check upstream main and manage tracking issue
+            - name: Check upstream version tags and manage tracking issue
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   set -euo pipefail
 
-                  git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" "${UPSTREAM_BRANCH}"
-                  UPSTREAM_SHA=$(git rev-parse FETCH_HEAD)
-                  UPSTREAM_SHORT=$(git rev-parse --short FETCH_HEAD)
+                  FORK_VERSION=$(jq -r '.version // ""' manifest.json)
+                  REMOTE_TAGS=$(git ls-remote --tags "https://github.com/${UPSTREAM_REPO}.git" 'refs/tags/v*')
+
+                  LATEST_INFO=$(REMOTE_TAGS="${REMOTE_TAGS}" FORK_VERSION="${FORK_VERSION}" python3 - <<'PY'
+                  import os
+                  import re
+                  import sys
+
+                  raw = os.environ.get("REMOTE_TAGS", "")
+                  fork_version = os.environ.get("FORK_VERSION", "").strip()
+
+                  fork_match = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$", fork_version)
+                  if not fork_match:
+                      print(f"Invalid fork manifest.json version: {fork_version!r}", file=sys.stderr)
+                      sys.exit(1)
+                  fork_base = tuple(int(fork_match.group(i)) for i in (1, 2, 3))
+
+                  pattern = re.compile(r"^refs/tags/(v(\d+)\.(\d+)\.(\d+))(\^\{\})?$")
+                  tag_entries = {}
+                  for line in raw.splitlines():
+                      parts = line.strip().split()
+                      if len(parts) < 2:
+                          continue
+                      sha, ref = parts[0], parts[1]
+                      match = pattern.match(ref)
+                      if not match:
+                          continue
+                      tag_name = match.group(1)
+                      ver_tuple = tuple(int(match.group(i)) for i in (2, 3, 4))
+                      is_peeled = bool(match.group(5))
+                      if tag_name not in tag_entries or is_peeled:
+                          tag_entries[tag_name] = (
+                              ver_tuple,
+                              tag_name,
+                              f"{ver_tuple[0]}.{ver_tuple[1]}.{ver_tuple[2]}",
+                              sha,
+                          )
+
+                  if not tag_entries:
+                      print("No upstream vX.Y.Z tags found.", file=sys.stderr)
+                      sys.exit(1)
+
+                  latest_tuple, latest_tag, latest_ver, latest_sha = max(tag_entries.values(), key=lambda item: item[0])
+                  has_newer = "true" if latest_tuple > fork_base else "false"
+                  print(f"{latest_tag} {latest_ver} {latest_sha} {has_newer}")
+                  PY
+                  )
+
+                  UPSTREAM_TAG=$(awk '{print $1}' <<<"${LATEST_INFO}")
+                  UPSTREAM_VERSION=$(awk '{print $2}' <<<"${LATEST_INFO}")
+                  UPSTREAM_TAG_SHA=$(awk '{print $3}' <<<"${LATEST_INFO}")
+                  HAS_NEWER_VERSION=$(awk '{print $4}' <<<"${LATEST_INFO}")
 
                   ISSUES_JSON=$(gh issue list --state all --limit 30 --json number,title,state,body)
 
-                  if git merge-base --is-ancestor "${UPSTREAM_SHA}" HEAD; then
+                  if [[ "${HAS_NEWER_VERSION}" != "true" ]] || git merge-base --is-ancestor "${UPSTREAM_TAG_SHA}" HEAD 2>/dev/null; then
                       OPEN_ISSUE_NUM=$(ISSUES_JSON="${ISSUES_JSON}" ISSUE_TITLE="${ISSUE_TITLE}" python3 - <<'PY'
                   import json
                   import os
@@ -58,28 +106,37 @@ jobs:
 
                       if [[ -n "${OPEN_ISSUE_NUM}" ]]; then
                           gh issue comment "${OPEN_ISSUE_NUM}" \
-                              --body "Upstream \`${UPSTREAM_REPO}@${UPSTREAM_SHORT}\` is now merged into \`main\`. Closing this tracking issue."
+                              --body "Fork \`manifest.json\` is now at \`${FORK_VERSION}\` (up to date with upstream \`${UPSTREAM_REPO}@${UPSTREAM_TAG}\`). Closing this tracking issue."
                           gh issue close "${OPEN_ISSUE_NUM}"
                           echo "Closed tracking issue #${OPEN_ISSUE_NUM}."
                       fi
 
-                      echo "Already up to date with upstream main (${UPSTREAM_SHORT})."
+                      echo "Already up to date with upstream version ${UPSTREAM_TAG} (fork: ${FORK_VERSION}). Skipping fetch."
                       exit 0
                   fi
 
-                  DECISION=$(ISSUES_JSON="${ISSUES_JSON}" ISSUE_TITLE="${ISSUE_TITLE}" UPSTREAM_SHA="${UPSTREAM_SHA}" python3 - <<'PY'
+                  DECISION=$(ISSUES_JSON="${ISSUES_JSON}" ISSUE_TITLE="${ISSUE_TITLE}" UPSTREAM_TAG="${UPSTREAM_TAG}" UPSTREAM_TAG_SHA="${UPSTREAM_TAG_SHA}" python3 - <<'PY'
                   import json
                   import os
                   import re
 
                   issues = json.loads(os.environ.get("ISSUES_JSON", "[]") or "[]")
                   title = os.environ["ISSUE_TITLE"]
-                  upstream_sha = os.environ["UPSTREAM_SHA"]
-                  marker_re = re.compile(r"<!--\s*upstream-head:\s*([0-9a-fA-F]+)\s*-->")
+                  upstream_tag = os.environ["UPSTREAM_TAG"]
+                  upstream_sha = os.environ["UPSTREAM_TAG_SHA"]
+                  tag_re = re.compile(r"<!--\s*upstream-tag:\s*(\S+)\s*-->")
+                  sha_re = re.compile(r"<!--\s*upstream-head:\s*([0-9a-fA-F]+)\s*-->")
 
-                  def extract_marker(body: str) -> str:
-                      match = marker_re.search(body or "")
-                      return match.group(1) if match else ""
+                  def extract_markers(body: str):
+                      text = body or ""
+                      tag_match = tag_re.search(text)
+                      sha_match = sha_re.search(text)
+                      return (tag_match.group(1) if tag_match else "", sha_match.group(1) if sha_match else "")
+
+                  def is_same_release(prev_tag: str, prev_sha: str) -> bool:
+                      if prev_tag:
+                          return prev_tag == upstream_tag and prev_sha == upstream_sha
+                      return prev_sha == upstream_sha
 
                   matching = [i for i in issues if i.get("title") == title]
                   open_issues = sorted((i for i in matching if i.get("state") == "OPEN"), key=lambda i: i["number"], reverse=True)
@@ -87,18 +144,18 @@ jobs:
 
                   if open_issues:
                       latest = open_issues[0]
-                      prev_sha = extract_marker(latest.get("body", ""))
-                      if prev_sha == upstream_sha:
-                          print(f"noop {latest['number']} open_same_sha")
+                      prev_tag, prev_sha = extract_markers(latest.get("body", ""))
+                      if is_same_release(prev_tag, prev_sha):
+                          print(f"noop {latest['number']} open_same_version")
                       else:
-                          print(f"update {latest['number']} {prev_sha or 'none'}")
+                          print(f"update {latest['number']} {prev_tag or prev_sha or 'none'}")
                   elif closed_issues:
                       latest = closed_issues[0]
-                      prev_sha = extract_marker(latest.get("body", ""))
-                      if prev_sha == upstream_sha:
-                          print(f"noop {latest['number']} closed_same_sha")
+                      prev_tag, prev_sha = extract_markers(latest.get("body", ""))
+                      if is_same_release(prev_tag, prev_sha):
+                          print(f"noop {latest['number']} closed_same_version")
                       else:
-                          print(f"create none {prev_sha or 'none'}")
+                          print(f"create none {prev_tag or prev_sha or 'none'}")
                   else:
                       print("create none none")
                   PY
@@ -109,38 +166,17 @@ jobs:
                   DETAIL=$(awk '{print $3}' <<<"${DECISION}")
 
                   if [[ "${ACTION}" == "noop" ]]; then
-                      echo "No notification needed (${DETAIL}) for issue #${ISSUE_NUMBER} at ${UPSTREAM_SHORT}."
+                      echo "No notification needed (${DETAIL}) for issue #${ISSUE_NUMBER} at ${UPSTREAM_TAG} (${UPSTREAM_TAG_SHA:0:7}). Skipping fetch."
                       exit 0
                   fi
 
+                  git fetch --no-tags "https://github.com/${UPSTREAM_REPO}.git" "refs/tags/${UPSTREAM_TAG}"
+                  UPSTREAM_SHA=$(git rev-parse 'FETCH_HEAD^{commit}')
+                  UPSTREAM_SHORT=$(git rev-parse --short "${UPSTREAM_SHA}")
+
                   MERGE_BASE=$(git merge-base HEAD "${UPSTREAM_SHA}")
                   AHEAD_COUNT=$(git rev-list --count "HEAD..${UPSTREAM_SHA}")
-                  FORK_VERSION=$(jq -r '.version // "unknown"' manifest.json)
-                  UPSTREAM_VERSION=$(git show "${UPSTREAM_SHA}:manifest.json" 2>/dev/null | jq -r '.version // "unknown"' || echo "unknown")
-
-                  REMOTE_TAGS=$(git ls-remote --tags --refs "https://github.com/${UPSTREAM_REPO}.git" 'refs/tags/v*' 2>/dev/null || true)
-                  LATEST_TAG=$(REMOTE_TAGS="${REMOTE_TAGS}" python3 - <<'PY'
-                  import os
-                  import re
-
-                  raw = os.environ.get("REMOTE_TAGS", "")
-                  pattern = re.compile(r"^refs/tags/(v(\d+)\.(\d+)\.(\d+))$")
-                  tags = []
-                  for line in raw.splitlines():
-                      parts = line.strip().split()
-                      if len(parts) < 2:
-                          continue
-                      match = pattern.match(parts[1])
-                      if match:
-                          ver = tuple(int(match.group(i)) for i in (2, 3, 4))
-                          tags.append((ver, match.group(1)))
-                  if not tags:
-                      print("none")
-                  else:
-                      tags.sort(key=lambda item: item[0], reverse=True)
-                      print(tags[0][1])
-                  PY
-                  )
+                  UPSTREAM_MANIFEST_VERSION=$(git show "${UPSTREAM_SHA}:manifest.json" 2>/dev/null | jq -r '.version // "unknown"' || echo "unknown")
 
                   COMMITS_MD=$(git log --no-merges --format='- `%h` %ad %s' --date=short -n 50 "HEAD..${UPSTREAM_SHA}")
                   if [[ -z "${COMMITS_MD}" ]]; then
@@ -171,13 +207,14 @@ jobs:
                   )
 
                   {
+                      echo "<!-- upstream-tag: ${UPSTREAM_TAG} -->"
                       echo "<!-- upstream-head: ${UPSTREAM_SHA} -->"
-                      echo "## Upstream Update Summary"
+                      echo "## Upstream Release Summary"
                       echo ""
-                      echo "- **Upstream HEAD**: [\`${UPSTREAM_SHORT}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}) (\`${UPSTREAM_BRANCH}\`)"
+                      echo "- **Upstream Release**: [\`${UPSTREAM_TAG}\`](https://github.com/${UPSTREAM_REPO}/releases/tag/${UPSTREAM_TAG}) ([\`${UPSTREAM_SHORT}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}))"
                       echo "- **Commits ahead of fork \`main\`**: \`${AHEAD_COUNT}\`"
-                      echo "- **Version**: upstream \`manifest.json\` \`${UPSTREAM_VERSION}\` vs fork \`${FORK_VERSION}\` (latest upstream tag: \`${LATEST_TAG}\`)"
-                      echo "- **Compare**: https://github.com/${UPSTREAM_REPO}/compare/${MERGE_BASE}...${UPSTREAM_SHA}"
+                      echo "- **Version**: upstream \`${UPSTREAM_VERSION}\` (manifest \`${UPSTREAM_MANIFEST_VERSION}\`) vs fork \`${FORK_VERSION}\` (target fork version: \`${UPSTREAM_VERSION}.1\`)"
+                      echo "- **Compare**: https://github.com/${UPSTREAM_REPO}/compare/${MERGE_BASE}...${UPSTREAM_TAG}"
                       if [[ -n "${WATCHLIST_MD}" ]]; then
                           echo ""
                           echo "${WATCHLIST_MD}"
@@ -197,19 +234,19 @@ jobs:
                       echo "## Manual Sync Reference"
                       echo ""
                       echo '```bash'
-                      echo "git fetch --no-tags https://github.com/${UPSTREAM_REPO}.git ${UPSTREAM_BRANCH}"
+                      echo "git fetch --no-tags https://github.com/${UPSTREAM_REPO}.git refs/tags/${UPSTREAM_TAG}"
                       echo "git merge --no-ff FETCH_HEAD"
-                      echo "# Keep 4-part version (<upstream>.1) and fork entries in manifest.json"
+                      echo "# Keep 4-part version (${UPSTREAM_VERSION}.1) and fork entries in manifest.json"
                       echo "make format-check"
                       echo '```'
                   } > /tmp/issue-body.md
 
                   if [[ "${ACTION}" == "create" ]]; then
                       gh issue create --title "${ISSUE_TITLE}" --body-file /tmp/issue-body.md
-                      echo "Created tracking issue for ${UPSTREAM_SHORT}."
+                      echo "Created tracking issue for ${UPSTREAM_TAG} (${UPSTREAM_SHORT})."
                   else
                       gh issue edit "${ISSUE_NUMBER}" --body-file /tmp/issue-body.md
                       gh issue comment "${ISSUE_NUMBER}" \
-                          --body "Upstream \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` advanced to [\`${UPSTREAM_SHORT}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}) (\`${AHEAD_COUNT}\` commit(s) ahead of \`main\`, upstream manifest \`${UPSTREAM_VERSION}\`). Issue description updated."
-                      echo "Updated tracking issue #${ISSUE_NUMBER} for ${UPSTREAM_SHORT}."
+                          --body "Upstream \`${UPSTREAM_REPO}\` released [\`${UPSTREAM_TAG}\`](https://github.com/${UPSTREAM_REPO}/releases/tag/${UPSTREAM_TAG}) ([\`${UPSTREAM_SHORT}\`](https://github.com/${UPSTREAM_REPO}/commit/${UPSTREAM_SHA}), \`${AHEAD_COUNT}\` commit(s) ahead of \`main\`). Issue description updated."
+                      echo "Updated tracking issue #${ISSUE_NUMBER} for ${UPSTREAM_TAG} (${UPSTREAM_SHORT})."
                   fi
